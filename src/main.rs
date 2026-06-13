@@ -21,6 +21,7 @@ mod http;
 mod init;
 mod js_bundle;
 mod js_runner;
+mod loop_cmd;
 mod mcp;
 mod observability;
 mod preprocessors;
@@ -85,6 +86,7 @@ Projects & resources
   tools         Manage tools
   scorers       Manage scorers
   experiments   Manage experiments
+  loop          Chat with Loop for the active project
   environments  Manage deployment environments
   ai-providers  Manage AI providers
 
@@ -141,6 +143,8 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Chat with Loop for the active project
+    Loop(CLIArgs<loop_cmd::LoopArgs>),
     /// Send feedback to the Braintrust team
     Feedback(CLIArgs<feedback::FeedbackArgs>),
     /// Initialize .bt config directory and files
@@ -400,6 +404,7 @@ fn try_main() -> Result<()> {
 
     let command_result: Result<()> = runtime.block_on(async move {
         match cli.command {
+        Commands::Loop(CLIArgs { base, args }) => loop_cmd::run(base, args).await?,
             Commands::Feedback(cmd) => feedback::run(cmd.base, cmd.args).await?,
             Commands::Login(cmd) => auth::run_login_command(cmd.base.into(), cmd.args).await?,
             Commands::Logout(cmd) => auth::run_logout_command(cmd.base, cmd.args)?,
