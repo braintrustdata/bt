@@ -2,23 +2,11 @@ use std::collections::HashMap;
 use std::io;
 use std::io::Read;
 use std::sync::LazyLock;
-use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use clap::{builder::BoolishValueParser, Args};
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
-use crossterm::terminal::{
-    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
-};
-use crossterm::ExecutableCommand;
+use dialoguer::console::style;
 use futures_util::TryStreamExt;
-use ratatui::backend::CrosstermBackend;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::prelude::Frame;
-use ratatui::style::Style;
-use ratatui::text::Line;
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
-use ratatui::Terminal;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
@@ -30,7 +18,7 @@ use crate::args::BaseArgs;
 use crate::auth::login;
 use crate::http::{ApiClient, BtqlOptions, OperationOptions};
 use crate::project_context::resolve_required_project;
-use crate::ui::with_spinner;
+use crate::ui::{with_spinner, LinePrompt};
 use crate::utils::parse_duration_to_seconds;
 
 use crate::http::Pagination;
@@ -360,147 +348,35 @@ async fn run_interactive(base: BaseArgs, client: ApiClient, lint_mode: String) -
     tokio::task::block_in_place(|| run_interactive_blocking(base, client, handle, lint_mode))
 }
 
-struct TerminalGuard;
-
-impl Drop for TerminalGuard {
-    fn drop(&mut self) {
-        disable_raw_mode().ok();
-        io::stdout().execute(LeaveAlternateScreen).ok();
-    }
-}
-
 fn run_interactive_blocking(
     base: BaseArgs,
     client: ApiClient,
     handle: tokio::runtime::Handle,
     lint_mode: String,
 ) -> Result<()> {
-    enable_raw_mode()?;
-    let _guard = TerminalGuard;
-    let mut stdout = io::stdout();
-    stdout.execute(EnterAlternateScreen)?;
-    let backend = CrosstermBackend::new(stdout);
-    let mut terminal = Terminal::new(backend)?;
-
-    let res = run_app(&mut terminal, base, client, handle, lint_mode);
-    terminal.show_cursor().ok();
-    res
-}
-
-fn run_app(
-    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
-    base: BaseArgs,
-    client: ApiClient,
-    handle: tokio::runtime::Handle,
-    lint_mode: String,
-) -> Result<()> {
-    let mut app = App::new(base.json, lint_mode);
+    let mut editor = LinePrompt::new(Vec::new());
+    let prompt = style("SQL> ").bold().to_string();
 
     loop {
-        terminal.draw(|f| ui(f, &app))?;
-
-        if event::poll(Duration::from_millis(200))? {
-            match event::read()? {
-                Event::Key(key) if handle_key_event(&mut app, key, &base, &client, &handle)? => {
-                    break;
-                }
-                Event::Resize(_, _) => {}
-                _ => {}
-            }
+        let Some(input) = editor.read_line(&prompt, "SQL> ".len())? else {
+            return Ok(());
+        };
+        let query = input.trim();
+        if query.is_empty() {
+            continue;
         }
+
+        let result = handle.block_on(async {
+            let query = prepare_query(&base, &client, query).await?;
+            execute_query(&client, &query, lint_mode.as_str()).await
+        });
+        match result {
+            Ok(response) => print_response(&response, base.json)?,
+            Err(err) => eprintln!("{} {err}", style("error").red().bold()),
+        }
+
+        editor.add_history(query);
     }
-
-    Ok(())
-}
-
-fn handle_key_event(
-    app: &mut App,
-    key: KeyEvent,
-    base: &BaseArgs,
-    client: &ApiClient,
-    handle: &tokio::runtime::Handle,
-) -> Result<bool> {
-    match key.code {
-        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            app.clear_input();
-            app.status = "Cleared input".to_string();
-        }
-        KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => return Ok(true),
-        KeyCode::Esc => return Ok(true),
-        KeyCode::Char('l') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            app.output.clear();
-        }
-        KeyCode::Enter => {
-            let query = app.input.trim().to_string();
-            if query.is_empty() {
-                return Ok(false);
-            }
-
-            app.status = "Running query...".to_string();
-            let result = handle.block_on(async {
-                let query = prepare_query(base, client, &query).await?;
-                execute_query(client, &query, app.lint_mode.as_str()).await
-            });
-            match result {
-                Ok(response) => {
-                    app.output = format_response(&response, app.json_output)?;
-                    app.status = "OK".to_string();
-                }
-                Err(err) => {
-                    app.output = format!("Error: {err}");
-                    app.status = "Error".to_string();
-                }
-            }
-
-            app.push_history(&query);
-            app.clear_input();
-        }
-        KeyCode::Backspace => app.backspace(),
-        KeyCode::Delete => app.delete(),
-        KeyCode::Left => app.move_left(),
-        KeyCode::Right => app.move_right(),
-        KeyCode::Home => app.move_home(),
-        KeyCode::End => app.move_end(),
-        KeyCode::Up => app.history_prev(),
-        KeyCode::Down => app.history_next(),
-        KeyCode::Char(ch)
-            if !key.modifiers.contains(KeyModifiers::CONTROL)
-                && !key.modifiers.contains(KeyModifiers::ALT) =>
-        {
-            app.insert_char(ch);
-        }
-        _ => {}
-    }
-
-    Ok(false)
-}
-
-fn ui(frame: &mut Frame<'_>, app: &App) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Min(3),
-            Constraint::Length(3),
-            Constraint::Length(1),
-        ])
-        .split(frame.area());
-
-    let output = Paragraph::new(app.output.as_str())
-        .block(Block::default().title("Results").borders(Borders::ALL))
-        .wrap(Wrap { trim: false });
-    frame.render_widget(output, chunks[0]);
-
-    let (input_view, cursor_col) = app.input_view(chunks[1]);
-    let input =
-        Paragraph::new(input_view).block(Block::default().title("SQL").borders(Borders::ALL));
-    frame.render_widget(input, chunks[1]);
-    frame.set_cursor_position((chunks[1].x + 1 + cursor_col, chunks[1].y + 1));
-
-    let status = Paragraph::new(Line::from(app.status.as_str()))
-        .style(Style::default())
-        .block(Block::default().borders(Borders::TOP))
-        .wrap(Wrap { trim: true });
-    frame.render_widget(status, chunks[2]);
 }
 
 fn format_response(response: &SqlResponse, json_output: bool) -> Result<String> {
