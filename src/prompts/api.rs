@@ -3,9 +3,9 @@ use serde_json::{json, Value};
 
 use crate::http::{ApiClient, BtqlOptions, BtqlResponse};
 
-pub use braintrust_api_client::types::Prompt;
+pub use braintrust_sdk_rust::api::types::Prompt;
 
-pub use braintrust_api_client::backend::extensions::EnvironmentObject;
+pub use braintrust_sdk_rust::api::backend::extensions::EnvironmentObject;
 
 pub async fn list_prompts(
     client: &ApiClient,
@@ -127,7 +127,7 @@ pub async fn assign_prompt(
         .assign_prompt(
             prompt_id,
             environment,
-            &braintrust_api_client::backend::extensions::EnvironmentAssignment::new(
+            &braintrust_sdk_rust::api::backend::extensions::EnvironmentAssignment::new(
                 object_version.to_owned(),
                 client.org_name().to_owned(),
             ),

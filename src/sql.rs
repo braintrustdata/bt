@@ -157,7 +157,7 @@ struct RealtimeState {
     pub state_type: String,
 }
 
-use braintrust_api_client::backend::extensions::{
+use braintrust_sdk_rust::api::backend::extensions::{
     AsyncQuery as SubmitAsyncQueryResponse, AsyncQueryPage as AsyncQueryResultPage,
     AsyncQueryState as AsyncQueryStatus, AsyncQueryStatus as AsyncQueryStatusResponse,
     AsyncQuerySubmission,
@@ -698,7 +698,7 @@ fn print_response(response: &SqlResponse, json_output: bool) -> Result<()> {
 }
 
 fn format_strict_lint_error(err: &anyhow::Error) -> Option<String> {
-    let message = braintrust_api_client::backend::query_lint_message(err)?;
+    let message = braintrust_sdk_rust::api::backend::query_lint_message(err)?;
     format_strict_lint_message(&message)
 }
 

@@ -239,7 +239,7 @@ fn topics_by_facet<'a>(
                 != Some("classifier")
                 || !matches!(
                     topic_map.function_data,
-                    braintrust_api_client::types::FunctionData::TopicMap(_)
+                    braintrust_sdk_rust::api::types::FunctionData::TopicMap(_)
                 )
             {
                 continue;
@@ -697,16 +697,16 @@ pub(crate) fn deduplicate_preprocessors(facets: &mut [FacetTemplate]) {
 pub(crate) fn is_topics_automation(automation: &ProjectAutomation) -> bool {
     matches!(
         &automation.config,
-        braintrust_api_client::types::ProjectAutomationConfig::TopicAutomationConfig(_)
+        braintrust_sdk_rust::api::types::ProjectAutomationConfig::TopicAutomationConfig(_)
     )
 }
 pub(crate) fn is_loop_automation(automation: &ProjectAutomation) -> bool {
-    matches!(&automation.config, braintrust_api_client::types::ProjectAutomationConfig::WindowedAutomationConfig(config) if config.r#loop.is_some())
+    matches!(&automation.config, braintrust_sdk_rust::api::types::ProjectAutomationConfig::WindowedAutomationConfig(config) if config.r#loop.is_some())
 }
 pub(crate) fn automation_topic_map_ids(
     automation: &ProjectAutomation,
 ) -> impl Iterator<Item = &str> {
-    use braintrust_api_client::types::{
+    use braintrust_sdk_rust::api::types::{
         ProjectAutomationConfig, TopicMapFunctionAutomationFunction,
     };
     let values = match &automation.config {
@@ -823,7 +823,7 @@ pub(crate) fn embedding_model(
     automation_topic_map_ids(automation)
         .filter_map(|id| functions_by_id.get(id))
         .filter_map(|function| match &function.function_data {
-            braintrust_api_client::types::FunctionData::TopicMap(data) => {
+            braintrust_sdk_rust::api::types::FunctionData::TopicMap(data) => {
                 Some(data.embedding_model.as_str())
             }
             _ => None,
@@ -873,7 +873,7 @@ mod tests {
     }
     fn test_automation_config(
         mut config: Value,
-    ) -> braintrust_api_client::types::ProjectAutomationConfig {
+    ) -> braintrust_sdk_rust::api::types::ProjectAutomationConfig {
         if let Some(map) = config.as_object_mut() {
             if map.get("event_type").and_then(Value::as_str) == Some("topic") {
                 map.entry("sampling_rate").or_insert(json!(1.0));
@@ -888,7 +888,7 @@ mod tests {
         config[key] = value;
         automation.config = test_automation_config(config);
     }
-    fn test_function_data(mut data: Value) -> braintrust_api_client::types::FunctionData {
+    fn test_function_data(mut data: Value) -> braintrust_sdk_rust::api::types::FunctionData {
         if let Some(map) = data.as_object_mut() {
             match map.get("type").and_then(Value::as_str) {
                 Some("topic_map") => {

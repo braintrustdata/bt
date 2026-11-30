@@ -117,8 +117,8 @@ fn build_invocation(
     messages: &[String],
     mode: Option<&str>,
     version: Option<&str>,
-) -> Result<braintrust_api_client::backend::extensions::Invocation> {
-    use braintrust_api_client::{
+) -> Result<braintrust_sdk_rust::api::backend::extensions::Invocation> {
+    use braintrust_sdk_rust::api::{
         backend::extensions::Invocation,
         types::{
             ChatCompletionMessageParam, ContentBlockInline, ContentBlockInlineContent,

@@ -28,7 +28,7 @@ use crate::ui::{animations_enabled, is_quiet};
 const PAGINATION_PAGE_LIMIT: usize = 10_000;
 const OUTPUT_LOCK_FILE: &str = ".bt-functions-pull.lock";
 
-use braintrust_api_client::types::Function as PullFunctionRow;
+use braintrust_sdk_rust::api::types::Function as PullFunctionRow;
 
 #[derive(Debug, Clone)]
 struct NormalizedPrompt {
@@ -526,7 +526,7 @@ fn select_winner_rows(
 fn is_prompt_row(row: &PullFunctionRow) -> bool {
     matches!(
         row.function_data,
-        braintrust_api_client::types::FunctionData::Prompt(_)
+        braintrust_sdk_rust::api::types::FunctionData::Prompt(_)
     )
 }
 

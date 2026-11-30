@@ -522,8 +522,8 @@ fn classify_error(err: &anyhow::Error, missing_credential: bool) -> ExitCode {
         return ExitCode::User;
     }
 
-    if let Some(kind) = braintrust_api_client::backend::failure_kind(err) {
-        use braintrust_api_client::backend::FailureKind;
+    if let Some(kind) = braintrust_sdk_rust::api::backend::failure_kind(err) {
+        use braintrust_sdk_rust::api::backend::FailureKind;
         return match kind {
             FailureKind::Authentication => ExitCode::Auth,
             FailureKind::InvalidInput => ExitCode::User,
@@ -557,7 +557,7 @@ fn classify_sdk_error(err: &anyhow::Error) -> Option<ExitCode> {
         .find_map(|source| source.downcast_ref::<braintrust_sdk_rust::BraintrustError>())?;
     match sdk_err {
         braintrust_sdk_rust::BraintrustError::Api { status, .. } => {
-            use braintrust_api_client::backend::FailureKind;
+            use braintrust_sdk_rust::api::backend::FailureKind;
             FailureKind::from_status(*status).map(|kind| match kind {
                 FailureKind::Authentication => ExitCode::Auth,
                 FailureKind::InvalidInput => ExitCode::User,
@@ -605,7 +605,7 @@ fn looks_like_user_error(err: &anyhow::Error) -> bool {
 }
 
 fn json_error_payload(err: &anyhow::Error) -> serde_json::Value {
-    let details = braintrust_api_client::backend::error_details(err);
+    let details = braintrust_sdk_rust::api::backend::error_details(err);
     let message = details
         .as_ref()
         .and_then(json_error_message)

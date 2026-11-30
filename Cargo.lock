@@ -741,7 +741,6 @@ dependencies = [
  "assert_cmd",
  "async-trait",
  "base64 0.22.1",
- "braintrust-api-client 0.1.0-alpha.2 (git+https://github.com/braintrustdata/braintrust-sdk-rust?rev=3f34503e2be50270f92e96aa2d4b872ccd789936)",
  "braintrust-sdk-rust 0.1.0-alpha.2 (git+https://github.com/braintrustdata/braintrust-sdk-rust?rev=3f34503e2be50270f92e96aa2d4b872ccd789936)",
  "bt-daemon",
  "chrono",

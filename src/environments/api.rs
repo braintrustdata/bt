@@ -1,6 +1,6 @@
 use crate::http::ApiClient;
 use anyhow::Result;
-pub use braintrust_api_client::types::{
+pub use braintrust_sdk_rust::api::types::{
     CreateEnvironment, Environment, PatchEnvironment as UpdateEnvironment,
 };
 

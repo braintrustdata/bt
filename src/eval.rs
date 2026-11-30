@@ -15,7 +15,7 @@ use actix_web::http::header::{
 };
 use actix_web::{guard, web, App, HttpMessage, HttpRequest, HttpResponse, HttpServer};
 use anyhow::{Context, Result};
-use braintrust_api_client::backend::BackendConnection;
+use braintrust_sdk_rust::api::backend::BackendConnection;
 use clap::{Args, ValueEnum};
 use crossterm::style::Stylize;
 use futures_util::stream;

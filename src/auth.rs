@@ -290,7 +290,7 @@ impl OrgOptions {
             .app_url
             .clone()
             .unwrap_or_else(|| DEFAULT_APP_URL.to_string());
-        let api_url = braintrust_api_client::resolve_login_api_url(
+        let api_url = braintrust_sdk_rust::api::resolve_login_api_url(
             self.auth.api_url.as_deref(),
             org.api_url.as_deref(),
         )
@@ -512,7 +512,7 @@ struct LoginOrgInfo {
     api_url: Option<String>,
 }
 
-use braintrust_api_client::backend::auth::{OAuthClient, OAuthFailure, OAuthTokenResponse};
+use braintrust_sdk_rust::api::backend::auth::{OAuthClient, OAuthFailure, OAuthTokenResponse};
 
 #[derive(Debug, Clone, Args)]
 pub struct LoginArgs {
@@ -671,7 +671,7 @@ pub async fn login(base: &BaseArgs) -> Result<LoginContext> {
     Ok(ctx)
 }
 
-use braintrust_api_client::backend::extensions::AiProviderSecret;
+use braintrust_sdk_rust::api::backend::extensions::AiProviderSecret;
 
 #[derive(Debug, Default, Deserialize, Serialize)]
 struct AiProviderKeyStalenessWarningState {
@@ -834,7 +834,7 @@ async fn warn_ai_provider_key_staleness(ctx: &LoginContext) -> Result<()> {
     let client = crate::http::ApiClient::new(ctx)?;
     let secrets: Vec<AiProviderSecret> = match client.ai_provider_secrets().await {
         Ok(secrets) => secrets,
-        Err(error) if braintrust_api_client::backend::is_response_rejection(&error) => {
+        Err(error) if braintrust_sdk_rust::api::backend::is_response_rejection(&error) => {
             return Ok(());
         }
         Err(error) => return Err(error).context("failed to fetch AI provider secrets"),

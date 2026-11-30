@@ -57,7 +57,7 @@ pub(crate) async fn create_project_checked(
 }
 
 fn is_conflict_error(err: &anyhow::Error) -> bool {
-    braintrust_api_client::backend::is_conflict(err)
+    braintrust_sdk_rust::api::backend::is_conflict(err)
 }
 
 pub async fn run(client: &ApiClient, name: Option<&str>, json: bool) -> Result<()> {
