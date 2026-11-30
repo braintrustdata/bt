@@ -6724,7 +6724,7 @@ fn poll_pending_thread_load(app: &mut TraceViewerApp) {
 
 async fn execute_invoke(client: &ApiClient, request: &Value) -> Result<Value> {
     client
-        .invoke(&braintrust_api_client::backend::resource_definition(
+        .invoke(&braintrust_sdk_rust::api::backend::resource_definition(
             request,
         )?)
         .await

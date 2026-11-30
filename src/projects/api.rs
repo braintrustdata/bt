@@ -1,6 +1,6 @@
 use crate::http::ApiClient;
 use anyhow::Result;
-pub use braintrust_api_client::types::Project;
+pub use braintrust_sdk_rust::api::types::Project;
 
 pub async fn list_projects(client: &ApiClient) -> Result<Vec<Project>> {
     let response = client
@@ -20,7 +20,7 @@ pub async fn create_project(
     name: &str,
     project_group_name: Option<&str>,
 ) -> Result<Project> {
-    let mut request = braintrust_api_client::types::CreateProject::new(name.to_owned());
+    let mut request = braintrust_sdk_rust::api::types::CreateProject::new(name.to_owned());
     request.org_name = Some(Some(client.org_name().to_owned()));
     request.project_group_name = project_group_name.map(|value| Some(value.to_owned()));
     client

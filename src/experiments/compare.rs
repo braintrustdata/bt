@@ -614,7 +614,7 @@ mod tests {
             model.comparison_experiment_name = Some(Some("baseline".to_string()));
             model.scores = Some(Some({
                 let mut model =
-                    braintrust_api_client::types::SummarizeExperimentResponseScores::default();
+                    braintrust_sdk_rust::api::types::SummarizeExperimentResponseScores::default();
                 model.additional_properties = BTreeMap::from([("score_a".to_string(), {
                     let mut model = api::ScoreSummary::new(0, "score_a".to_string(), 0, 0.5);
                     model.diff = Some(0.0);
@@ -624,7 +624,7 @@ mod tests {
             }));
             model.metrics = Some(Some({
                 let mut model =
-                    braintrust_api_client::types::SummarizeExperimentResponseMetrics::default();
+                    braintrust_sdk_rust::api::types::SummarizeExperimentResponseMetrics::default();
                 model.additional_properties = BTreeMap::from([("duration".to_string(), {
                     let mut model =
                         api::MetricSummary::new(0, 2.0, "duration".to_string(), 0, "s".to_string());
@@ -649,7 +649,7 @@ mod tests {
             model.comparison_experiment_name = Some(Some("baseline".to_string()));
             model.scores = Some(Some({
                 let mut model =
-                    braintrust_api_client::types::SummarizeExperimentResponseScores::default();
+                    braintrust_sdk_rust::api::types::SummarizeExperimentResponseScores::default();
                 model.additional_properties = BTreeMap::from([("score_a".to_string(), {
                     let mut model = api::ScoreSummary::new(1, "score_a".to_string(), 0, 0.75);
                     model.diff = Some(0.25);
@@ -659,7 +659,7 @@ mod tests {
             }));
             model.metrics = Some(Some({
                 let mut model =
-                    braintrust_api_client::types::SummarizeExperimentResponseMetrics::default();
+                    braintrust_sdk_rust::api::types::SummarizeExperimentResponseMetrics::default();
                 model.additional_properties = BTreeMap::from([("duration".to_string(), {
                     let mut model =
                         api::MetricSummary::new(0, 3.0, "duration".to_string(), 1, "s".to_string());
@@ -684,7 +684,7 @@ mod tests {
             model.comparison_experiment_name = Some(Some("baseline".to_string()));
             model.scores = Some(Some({
                 let mut model =
-                    braintrust_api_client::types::SummarizeExperimentResponseScores::default();
+                    braintrust_sdk_rust::api::types::SummarizeExperimentResponseScores::default();
                 model.additional_properties = BTreeMap::from([("score_b".to_string(), {
                     let mut model = api::ScoreSummary::new(2, "score_b".to_string(), 0, 0.8);
                     model.diff = Some(0.8);

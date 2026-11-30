@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::{http::ApiClient, project_context::ProjectContext, utils::app_project_url};
 
-pub(crate) use braintrust_api_client::types::ProjectAutomation;
+pub(crate) use braintrust_sdk_rust::api::types::ProjectAutomation;
 
 pub(crate) async fn list_project_automations(
     client: &ApiClient,
@@ -21,8 +21,8 @@ pub(crate) async fn create_project_automation(
     client: &ApiClient,
     body: &Value,
 ) -> Result<ProjectAutomation> {
-    let request: braintrust_api_client::types::CreateProjectAutomation =
-        braintrust_api_client::backend::resource_definition(body)?;
+    let request: braintrust_sdk_rust::api::types::CreateProjectAutomation =
+        braintrust_sdk_rust::api::backend::resource_definition(body)?;
     client
         .run(|| client.generated().post_project_automation(request.clone()))
         .await
@@ -32,8 +32,8 @@ pub(crate) async fn replace_project_automation(
     client: &ApiClient,
     body: &Value,
 ) -> Result<ProjectAutomation> {
-    let request: braintrust_api_client::types::CreateProjectAutomation =
-        braintrust_api_client::backend::resource_definition(body)?;
+    let request: braintrust_sdk_rust::api::types::CreateProjectAutomation =
+        braintrust_sdk_rust::api::backend::resource_definition(body)?;
     client
         .run(|| client.generated().put_project_automation(request.clone()))
         .await
@@ -44,8 +44,8 @@ pub(crate) async fn patch_project_automation(
     automation_id: &str,
     body: &Value,
 ) -> Result<ProjectAutomation> {
-    let request: braintrust_api_client::types::PatchProjectAutomation =
-        braintrust_api_client::backend::resource_definition(body)?;
+    let request: braintrust_sdk_rust::api::types::PatchProjectAutomation =
+        braintrust_sdk_rust::api::backend::resource_definition(body)?;
     client
         .run(|| {
             client
@@ -102,7 +102,7 @@ pub struct TopicMapConfigUpdate {
     pub topic_map_id: String,
 }
 
-pub use braintrust_api_client::backend::extensions::SignedUrl as TopicMapReportUrl;
+pub use braintrust_sdk_rust::api::backend::extensions::SignedUrl as TopicMapReportUrl;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct TopicsProjectSummary {
@@ -298,12 +298,12 @@ pub struct TopicWindowCandidateSnapshot {
     pub total_topic_maps: usize,
 }
 
-use braintrust_api_client::backend::extensions::{
+use braintrust_sdk_rust::api::backend::extensions::{
     AutomationRegistration, FunctionIdRef, GlobalFacetFunctionRef, RegisterTopicAutomationConfig,
     RegisterTopicAutomationRequest, TopicMapFunctionRef, TraceScopeConfig,
 };
 
-use braintrust_api_client::backend::extensions::{
+use braintrust_sdk_rust::api::backend::extensions::{
     AutomationProjectRequest, ResetObjectCursorRequest, UpsertObjectCursorRequest,
 };
 
@@ -644,7 +644,7 @@ pub async fn update_topics_config(
 
     let response = ctx
         .client
-        .patch_topic_automation(&braintrust_api_client::backend::resource_definition(
+        .patch_topic_automation(&braintrust_sdk_rust::api::backend::resource_definition(
             Value::Object(payload),
         )?)
         .await?;
@@ -776,8 +776,8 @@ pub async fn update_topic_map_config(
     function_data.insert("type".to_string(), Value::String("topic_map".to_string()));
     payload.insert("function_data".to_string(), Value::Object(function_data));
 
-    let request: braintrust_api_client::types::PatchFunction =
-        braintrust_api_client::backend::resource_definition(Value::Object(payload))?;
+    let request: braintrust_sdk_rust::api::types::PatchFunction =
+        braintrust_sdk_rust::api::backend::resource_definition(Value::Object(payload))?;
     ctx.client
         .run(|| {
             ctx.client
@@ -810,7 +810,7 @@ pub async fn fetch_topic_map_report_url(
     version: Option<&str>,
 ) -> Result<TopicMapReportUrl> {
     let request = {
-        let mut value = braintrust_api_client::backend::extensions::TopicMapAssetRequest::new(
+        let mut value = braintrust_sdk_rust::api::backend::extensions::TopicMapAssetRequest::new(
             function_id.to_owned(),
         );
         value.version = version.map(ToOwned::to_owned);
@@ -825,7 +825,7 @@ pub async fn fetch_topic_map_btmap_url(
     version: Option<&str>,
 ) -> Result<TopicMapReportUrl> {
     let request = {
-        let mut value = braintrust_api_client::backend::extensions::TopicMapAssetRequest::new(
+        let mut value = braintrust_sdk_rust::api::backend::extensions::TopicMapAssetRequest::new(
             function_id.to_owned(),
         );
         value.version = version.map(ToOwned::to_owned);
@@ -1095,7 +1095,7 @@ async fn create_topic_map_function_refs(
     facet_names: &[String],
     embedding_model: &str,
 ) -> Result<Vec<TopicMapFunctionRef>> {
-    use braintrust_api_client::{
+    use braintrust_sdk_rust::api::{
         backend::extensions::{FunctionInsert, InsertFunctionsRequest},
         types::{CreateFunction, FunctionData, FunctionTypeEnumNullish, TopicMapData},
     };
@@ -2330,9 +2330,10 @@ mod tests {
     #[test]
     fn topic_map_report_url_request_matches_endpoint_shape() {
         let without_version = serde_json::to_value({
-            let mut value = braintrust_api_client::backend::extensions::TopicMapAssetRequest::new(
-                "fn_123".into(),
-            );
+            let mut value =
+                braintrust_sdk_rust::api::backend::extensions::TopicMapAssetRequest::new(
+                    "fn_123".into(),
+                );
             value.version = None;
             value
         })
@@ -2340,9 +2341,10 @@ mod tests {
         assert_eq!(without_version, json!({ "function_id": "fn_123" }));
 
         let with_version = serde_json::to_value({
-            let mut value = braintrust_api_client::backend::extensions::TopicMapAssetRequest::new(
-                "fn_123".into(),
-            );
+            let mut value =
+                braintrust_sdk_rust::api::backend::extensions::TopicMapAssetRequest::new(
+                    "fn_123".into(),
+                );
             value.version = Some("0000000000000001".into());
             value
         })

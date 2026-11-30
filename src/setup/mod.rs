@@ -543,7 +543,7 @@ struct SetupAuthLogin {
     selected_project: Option<crate::projects::api::Project>,
 }
 
-use braintrust_api_client::backend::auth::{SetupWizardPollResult, SetupWizardSession};
+use braintrust_sdk_rust::api::backend::auth::{SetupWizardPollResult, SetupWizardSession};
 
 #[derive(Debug, Clone)]
 struct SetupWizardCompletion {
@@ -1248,14 +1248,14 @@ fn format_setup_wizard_expiry(expires_at: &str, now: DateTime<Utc>) -> String {
 }
 
 async fn create_setup_wizard_session(
-    http: &braintrust_api_client::backend::auth::BrowserSetupClient,
+    http: &braintrust_sdk_rust::api::backend::auth::BrowserSetupClient,
     _app_url: &reqwest::Url,
 ) -> Result<SetupWizardSession> {
     http.create_session().await
 }
 
 async fn poll_setup_wizard_completion_with_interval(
-    http: &braintrust_api_client::backend::auth::BrowserSetupClient,
+    http: &braintrust_sdk_rust::api::backend::auth::BrowserSetupClient,
     _app_url: &reqwest::Url,
     session_token: &str,
     poll_token: &str,
@@ -1267,7 +1267,9 @@ async fn poll_setup_wizard_completion_with_interval(
         let poll_result = match http.poll(session_token, poll_token).await {
             Ok(result) => result,
             Err(error) => {
-                if !braintrust_api_client::backend::auth::BrowserSetupClient::is_retryable(&error) {
+                if !braintrust_sdk_rust::api::backend::auth::BrowserSetupClient::is_retryable(
+                    &error,
+                ) {
                     return Err(error);
                 }
                 consecutive_failures += 1;
@@ -1311,7 +1313,7 @@ async fn poll_setup_wizard_completion_with_interval(
 }
 
 async fn poll_setup_wizard_completion(
-    http: &braintrust_api_client::backend::auth::BrowserSetupClient,
+    http: &braintrust_sdk_rust::api::backend::auth::BrowserSetupClient,
     app_url: &reqwest::Url,
     session_token: &str,
     poll_token: &str,
@@ -1334,7 +1336,7 @@ async fn run_setup_browser_auth(
     _requested_org: Option<&str>,
 ) -> Result<SetupAuthLogin> {
     let app_url = setup_wizard_app_url(base)?;
-    let http = braintrust_api_client::backend::auth::BrowserSetupClient::new(app_url.as_str())?;
+    let http = braintrust_sdk_rust::api::backend::auth::BrowserSetupClient::new(app_url.as_str())?;
     let session = create_setup_wizard_session(&http, &app_url).await?;
     let login_url = setup_wizard_login_url(&app_url, &session.login_path)?;
     let explicitly_quiet = base.quiet && base.quiet_source.is_some();
@@ -1484,8 +1486,8 @@ async fn list_available_orgs_for_setup(
     match auth::list_available_orgs_for_api_key(api_key, app_url).await {
         Ok(orgs) => Ok(orgs),
         Err(err) => {
-            if braintrust_api_client::backend::failure_kind(&err)
-                == Some(braintrust_api_client::backend::FailureKind::Authentication)
+            if braintrust_sdk_rust::api::backend::failure_kind(&err)
+                == Some(braintrust_sdk_rust::api::backend::FailureKind::Authentication)
             {
                 return Ok(Vec::new());
             }
@@ -1516,7 +1518,7 @@ fn build_api_key_login_context(
     api_key: &str,
     org: &auth::AvailableOrg,
 ) -> LoginContext {
-    let api_url = braintrust_api_client::resolve_login_api_url(
+    let api_url = braintrust_sdk_rust::api::resolve_login_api_url(
         base.api_url.as_deref(),
         org.api_url.as_deref(),
     )
@@ -2136,7 +2138,7 @@ async fn maybe_create_api_key_for_oauth(base: &BaseArgs, client: &ApiClient) -> 
             .expect("name sequence is infinite")
     };
 
-    let body = braintrust_api_client::backend::extensions::CreateApiKey::new(
+    let body = braintrust_sdk_rust::api::backend::extensions::CreateApiKey::new(
         name.clone(),
         org_id.to_owned(),
     );
@@ -4779,7 +4781,7 @@ fn install_mcp_for_http_cli_agent(
 }
 
 fn mcp_url_from_api_url(api_url: &str) -> String {
-    braintrust_api_client::backend::mcp::endpoint(api_url)
+    braintrust_sdk_rust::api::backend::mcp::endpoint(api_url)
 }
 
 fn install_mcp_for_opencode(
@@ -5434,8 +5436,9 @@ mod tests {
         let handle = server.handle();
         tokio::spawn(server);
 
-        let http = braintrust_api_client::backend::auth::BrowserSetupClient::new(app_url.as_str())
-            .expect("setup client");
+        let http =
+            braintrust_sdk_rust::api::backend::auth::BrowserSetupClient::new(app_url.as_str())
+                .expect("setup client");
         let session = create_setup_wizard_session(&http, &app_url)
             .await
             .expect("create session");

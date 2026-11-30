@@ -40,14 +40,14 @@ pub struct FunctionRow {
     pub _xact_id: Option<String>,
 }
 
-pub use braintrust_api_client::backend::extensions::{
+pub use braintrust_sdk_rust::api::backend::extensions::{
     CodeUploadSlot, FunctionListQuery, FunctionPage as FunctionListPage,
 };
-pub use braintrust_api_client::types::Function;
+pub use braintrust_sdk_rust::api::types::Function;
 
-pub use braintrust_api_client::backend::extensions::InsertedFunction as InsertedFunctionResult;
+pub use braintrust_sdk_rust::api::backend::extensions::InsertedFunction as InsertedFunctionResult;
 
-pub use braintrust_api_client::backend::extensions::{
+pub use braintrust_sdk_rust::api::backend::extensions::{
     FunctionValidationError, FunctionValidationReport,
 };
 
@@ -134,7 +134,7 @@ pub async fn get_function_by_id(
 
 pub async fn invoke_function(
     client: &ApiClient,
-    body: &braintrust_api_client::backend::extensions::Invocation,
+    body: &braintrust_sdk_rust::api::backend::extensions::Invocation,
 ) -> Result<serde_json::Value> {
     let result = client
         .with_options({
@@ -146,7 +146,7 @@ pub async fn invoke_function(
         .await;
     match result {
         Err(error)
-            if braintrust_api_client::backend::is_provider_authentication_failure(&error) =>
+            if braintrust_sdk_rust::api::backend::is_provider_authentication_failure(&error) =>
         {
             Err(user_error(error))
         }
@@ -158,7 +158,7 @@ pub async fn invoke_function(
 use crate::http::HttpError;
 #[cfg(test)]
 fn is_provider_auth_response(error: &HttpError) -> bool {
-    braintrust_api_client::backend::extensions::is_provider_auth_response(error)
+    braintrust_sdk_rust::api::backend::extensions::is_provider_auth_response(error)
 }
 
 pub async fn delete_function(client: &ApiClient, function_id: &str) -> Result<()> {
@@ -204,16 +204,16 @@ pub async fn list_all_functions(client: &ApiClient, project_id: &str) -> Result<
 }
 
 pub async fn create_function(client: &ApiClient, body: &Value) -> Result<Function> {
-    let request: braintrust_api_client::types::CreateFunction =
-        braintrust_api_client::backend::resource_definition(body)?;
+    let request: braintrust_sdk_rust::api::types::CreateFunction =
+        braintrust_sdk_rust::api::backend::resource_definition(body)?;
     client
         .run(|| client.generated().post_function(request.clone()))
         .await
 }
 
 pub async fn replace_function(client: &ApiClient, body: &Value) -> Result<Function> {
-    let request: braintrust_api_client::types::CreateFunction =
-        braintrust_api_client::backend::resource_definition(body)?;
+    let request: braintrust_sdk_rust::api::types::CreateFunction =
+        braintrust_sdk_rust::api::backend::resource_definition(body)?;
     client
         .run(|| client.generated().put_function(request.clone()))
         .await
@@ -225,9 +225,9 @@ pub async fn request_code_upload_slot(
     runtime: &str,
     version: &str,
 ) -> Result<CodeUploadSlot> {
-    let request = braintrust_api_client::backend::extensions::CodeUploadRequest::new(
+    let request = braintrust_sdk_rust::api::backend::extensions::CodeUploadRequest::new(
         org_id.to_owned(),
-        braintrust_api_client::backend::extensions::RuntimeContext::new(
+        braintrust_sdk_rust::api::backend::extensions::RuntimeContext::new(
             runtime.to_owned(),
             version.to_owned(),
         ),
@@ -251,7 +251,9 @@ pub async fn insert_functions(
 ) -> Result<InsertFunctionsResult> {
     let body = insert_functions_body(functions);
     let response = client
-        .insert_functions(&braintrust_api_client::backend::resource_definition(&body)?)
+        .insert_functions(&braintrust_sdk_rust::api::backend::resource_definition(
+            &body,
+        )?)
         .await?;
     let ignored_entries = response.ignored_count.or_else(|| {
         (response.functions.len() == functions.len()).then(|| {
@@ -396,7 +398,7 @@ mod tests {
 
     #[test]
     fn parses_insert_function_operation_fields() {
-        let response: braintrust_api_client::backend::extensions::InsertFunctionsResponse =
+        let response: braintrust_sdk_rust::api::backend::extensions::InsertFunctionsResponse =
             serde_json::from_value(serde_json::json!({
                 "xact_id": "1000000000000000001",
                 "functions": [{

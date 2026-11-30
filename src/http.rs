@@ -1,8 +1,8 @@
 //! API access and transport configuration for unrelated downloads.
 use crate::auth::LoginContext;
 use anyhow::{Context, Result};
-pub use braintrust_api_client::backend::btql::{BtqlOptions, Pagination};
-pub use braintrust_api_client::backend::{
+pub use braintrust_sdk_rust::api::backend::btql::{BtqlOptions, Pagination};
+pub use braintrust_sdk_rust::api::backend::{
     BtqlResponse, OperationOptions, ResponseParseError, RetryReason,
 };
 use reqwest::ClientBuilder;
@@ -30,16 +30,16 @@ fn configured_http_builder(builder: ClientBuilder) -> ClientBuilder {
 }
 
 #[derive(Clone)]
-pub struct ApiClient(braintrust_api_client::backend::BackendClient);
+pub struct ApiClient(braintrust_sdk_rust::api::backend::BackendClient);
 impl std::ops::Deref for ApiClient {
-    type Target = braintrust_api_client::backend::BackendClient;
+    type Target = braintrust_sdk_rust::api::backend::BackendClient;
     fn deref(&self) -> &Self::Target {
         &self.0
     }
 }
 impl ApiClient {
     pub fn new(ctx: &LoginContext) -> Result<Self> {
-        Ok(Self(braintrust_api_client::backend::BackendClient::new(
+        Ok(Self(braintrust_sdk_rust::api::backend::BackendClient::new(
             &ctx.api_url,
             &ctx.app_url,
             &ctx.login.api_key().context("login state missing API key")?,
@@ -53,9 +53,9 @@ impl ApiClient {
     }
 }
 
-pub use braintrust_api_client::backend::{
+pub use braintrust_sdk_rust::api::backend::{
     api_error, build_api_client, put_signed_url, put_signed_url_with_headers,
 };
 
 #[cfg(test)]
-pub use braintrust_api_client::backend::HttpError;
+pub use braintrust_sdk_rust::api::backend::HttpError;

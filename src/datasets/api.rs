@@ -24,8 +24,8 @@ impl DatasetRowsPreviewLength {
     }
 }
 
-pub use braintrust_api_client::backend::extensions::SnapshotCreation as CreateDatasetSnapshotResult;
-pub use braintrust_api_client::types::{
+pub use braintrust_sdk_rust::api::backend::extensions::SnapshotCreation as CreateDatasetSnapshotResult;
+pub use braintrust_sdk_rust::api::types::{
     Dataset, DatasetRestorePreviewResponse as DatasetRestorePreview,
     DatasetRestoreResponse as DatasetRestoreResult, DatasetSnapshot,
 };
@@ -136,12 +136,12 @@ pub async fn create_dataset_with_metadata(
     metadata: Option<&Value>,
 ) -> Result<Dataset> {
     let mut request =
-        braintrust_api_client::types::CreateDataset::new(name.to_owned(), project_id.parse()?);
+        braintrust_sdk_rust::api::types::CreateDataset::new(name.to_owned(), project_id.parse()?);
     request.description = description
         .filter(|v| !v.is_empty())
         .map(|v| Some(v.to_owned()));
     request.metadata = metadata
-        .map(braintrust_api_client::backend::resource_definition)
+        .map(braintrust_sdk_rust::api::backend::resource_definition)
         .transpose()?
         .map(Some);
     client
@@ -170,7 +170,7 @@ pub async fn create_dataset_snapshot(
     description: Option<&str>,
     xact_id: &str,
 ) -> Result<CreateDatasetSnapshotResult> {
-    let mut request = braintrust_api_client::types::CreateDatasetSnapshot::new(
+    let mut request = braintrust_sdk_rust::api::types::CreateDatasetSnapshot::new(
         dataset_id.parse()?,
         name.to_owned(),
         xact_id.to_owned(),
@@ -191,7 +191,7 @@ pub async fn preview_dataset_restore(
     dataset_id: &str,
     xact_id: &str,
 ) -> Result<DatasetRestorePreview> {
-    let request = braintrust_api_client::types::DatasetRestoreRequest::new(xact_id.to_owned());
+    let request = braintrust_sdk_rust::api::types::DatasetRestoreRequest::new(xact_id.to_owned());
     client
         .run(|| {
             client

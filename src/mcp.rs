@@ -129,7 +129,7 @@ fn normalize_global_args(argv: &[OsString], args: &[Arg]) -> Vec<OsString> {
     normalized
 }
 
-use braintrust_api_client::backend::mcp::{McpSession, Tool, ToolResult};
+use braintrust_sdk_rust::api::backend::mcp::{McpSession, Tool, ToolResult};
 
 fn required_arguments(tool: &Tool) -> impl Iterator<Item = &str> {
     tool.input_schema

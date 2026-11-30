@@ -1,6 +1,6 @@
 use crate::http::ApiClient;
 use anyhow::Result;
-pub use braintrust_api_client::types::{Experiment, MetricSummary, ScoreSummary};
+pub use braintrust_sdk_rust::api::types::{Experiment, MetricSummary, ScoreSummary};
 
 pub async fn list_experiments(client: &ApiClient, project: &str) -> Result<Vec<Experiment>> {
     let response = client
@@ -64,14 +64,14 @@ pub async fn create_experiment(
     project_id: &str,
     name: &str,
 ) -> Result<Experiment> {
-    let mut request = braintrust_api_client::types::CreateExperiment::new(project_id.parse()?);
+    let mut request = braintrust_sdk_rust::api::types::CreateExperiment::new(project_id.parse()?);
     request.name = Some(Some(name.to_owned()));
     client
         .run(|| client.generated().post_experiment(request.clone()))
         .await
 }
 
-pub use braintrust_api_client::types::SummarizeExperimentResponse as ExperimentSummary;
+pub use braintrust_sdk_rust::api::types::SummarizeExperimentResponse as ExperimentSummary;
 
 pub async fn summarize_experiment(
     client: &ApiClient,

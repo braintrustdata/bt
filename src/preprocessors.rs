@@ -480,7 +480,7 @@ async fn preview(base: BaseArgs, args: PreviewArgs) -> Result<()> {
         &target.object_id,
         &target.root_span_id,
     );
-    let request = braintrust_api_client::backend::resource_definition(&request)?;
+    let request = braintrust_sdk_rust::api::backend::resource_definition(&request)?;
     let output = with_spinner(
         "Running preprocessor...",
         functions_api::invoke_function(&client, &request),

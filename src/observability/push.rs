@@ -181,7 +181,7 @@ pub(crate) fn plan(
         if let Some(topic_map) = topic_map {
             if !matches!(
                 topic_map.function_data,
-                braintrust_api_client::types::FunctionData::TopicMap(_)
+                braintrust_sdk_rust::api::types::FunctionData::TopicMap(_)
             ) {
                 bail!(
                     "function slug '{map_slug}' is occupied by a classifier that is not a topic map"
@@ -451,7 +451,7 @@ fn existing_topic_map<'a>(
                     == Some("classifier")
                     && matches!(
                         topic_map.function_data,
-                        braintrust_api_client::types::FunctionData::TopicMap(_)
+                        braintrust_sdk_rust::api::types::FunctionData::TopicMap(_)
                     )
                     && topic_map_matches(topic_map, facet)
                 {
@@ -750,7 +750,7 @@ mod tests {
     }
     fn test_automation_config(
         mut config: Value,
-    ) -> braintrust_api_client::types::ProjectAutomationConfig {
+    ) -> braintrust_sdk_rust::api::types::ProjectAutomationConfig {
         if let Some(map) = config.as_object_mut() {
             if map.get("event_type").and_then(Value::as_str) == Some("topic") {
                 map.entry("sampling_rate").or_insert(json!(1.0));
@@ -765,7 +765,7 @@ mod tests {
         config[key] = value;
         automation.config = test_automation_config(config);
     }
-    fn test_function_data(mut data: Value) -> braintrust_api_client::types::FunctionData {
+    fn test_function_data(mut data: Value) -> braintrust_sdk_rust::api::types::FunctionData {
         if let Some(map) = data.as_object_mut() {
             match map.get("type").and_then(Value::as_str) {
                 Some("topic_map") => {

@@ -1680,7 +1680,7 @@ async fn upload_deferred_attachment(
     base_dir: Option<&Path>,
 ) -> Result<Value> {
     let key = uuid::Uuid::new_v4().to_string();
-    let request = braintrust_api_client::backend::extensions::AttachmentRequest::new(
+    let request = braintrust_sdk_rust::api::backend::extensions::AttachmentRequest::new(
         key.clone(),
         spec.filename.clone(),
         spec.content_type.clone(),
@@ -1695,7 +1695,9 @@ async fn upload_deferred_attachment(
         crate::http::put_signed_url_with_headers(&metadata.signed_url, data, &metadata.headers)
             .await;
 
-    use braintrust_api_client::backend::extensions::{AttachmentStatus, AttachmentStatusRequest};
+    use braintrust_sdk_rust::api::backend::extensions::{
+        AttachmentStatus, AttachmentStatusRequest,
+    };
     let status = match &upload_result {
         Ok(()) => AttachmentStatus::Done,
         Err(err) => AttachmentStatus::Error {
