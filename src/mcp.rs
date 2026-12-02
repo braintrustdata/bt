@@ -23,7 +23,7 @@ fn global_args() -> Result<Vec<Arg>> {
         .collect())
 }
 
-fn global_option_specs(args: &[Arg]) -> Vec<(Option<String>, Option<char>, bool)> {
+fn global_option_specs(args: &[Arg]) -> Vec<GlobalOptionSpec> {
     args.iter()
         .map(|arg| {
             (
@@ -35,123 +35,95 @@ fn global_option_specs(args: &[Arg]) -> Vec<(Option<String>, Option<char>, bool)
         .collect()
 }
 
+type GlobalOptionSpec = (Option<String>, Option<char>, bool);
+
+/// Number of argv tokens a global option occupies (the option plus any
+/// separate value), or `None` when `token` is not a global option.
+fn global_option_width(token: &str, specs: &[GlobalOptionSpec]) -> Option<usize> {
+    let (takes_value, attached_value) = if let Some(name) = token.strip_prefix("--") {
+        let (name, attached) = name
+            .split_once('=')
+            .map_or((name, false), |(name, _)| (name, true));
+        let (_, _, takes_value) = specs
+            .iter()
+            .find(|(long, _, _)| long.as_deref() == Some(name))?;
+        (*takes_value, attached)
+    } else if token.starts_with('-') && token.len() >= 2 {
+        let short = token.chars().nth(1);
+        let (_, _, takes_value) = specs.iter().find(|(_, candidate, _)| *candidate == short)?;
+        (*takes_value, token.len() > 2)
+    } else {
+        return None;
+    };
+    Some(1 + usize::from(takes_value && !attached_value))
+}
+
 /// Index of the root command token, skipping any global options before it.
-fn root_command_index(
-    argv: &[OsString],
-    specs: &[(Option<String>, Option<char>, bool)],
-) -> Option<usize> {
+/// The first non-global token is the root command, so a later positional or
+/// tool argument whose value happens to be `mcp` is not mistaken for it.
+fn root_command_index(argv: &[OsString], specs: &[GlobalOptionSpec]) -> Option<usize> {
     let mut index = 1;
-    while index < argv.len() {
-        let Some(token) = argv[index].to_str() else {
-            index += 1;
-            continue;
-        };
+    while let Some(token) = argv.get(index) {
+        let token = token.to_string_lossy();
         if token == "--" {
             return None;
         }
-        if let Some((name, _)) = token.strip_prefix("--").and_then(|s| s.split_once('=')) {
-            if specs
-                .iter()
-                .any(|(long, _, _)| long.as_deref() == Some(name))
-            {
-                index += 1;
-                continue;
-            }
-        } else if let Some(name) = token.strip_prefix("--") {
-            if let Some((_, _, takes_value)) = specs
-                .iter()
-                .find(|(long, _, _)| long.as_deref() == Some(name))
-            {
-                index += 1 + usize::from(*takes_value);
-                continue;
-            }
-        } else if token.starts_with('-') && token.len() >= 2 {
-            let short = token.chars().nth(1);
-            if let Some((_, _, takes_value)) =
-                specs.iter().find(|(_, candidate, _)| *candidate == short)
-            {
-                index += 1 + usize::from(*takes_value && token.len() == 2);
-                continue;
-            }
+        match global_option_width(&token, specs) {
+            Some(width) => index += width,
+            None => return Some(index),
         }
-        // The first non-global token is the root command. Do not mistake a
-        // later positional or tool argument whose value happens to be `mcp`.
-        return Some(index);
     }
     None
 }
 
-/// Detect the MCP namespace even when global options appear before it.
-/// `bt help mcp ...` is also routed here because clap does not know `mcp`.
-pub fn is_mcp_invocation(argv: &[OsString]) -> Result<bool> {
+/// Detect the MCP namespace even when global options appear before it, and
+/// return the argv to run it with. `bt help mcp [path...]` is rewritten to
+/// `bt mcp [path...] --help` because clap does not know the `mcp` namespace.
+pub fn invocation_argv(argv: &[OsString]) -> Result<Option<Vec<OsString>>> {
     let specs = global_option_specs(&global_args()?);
     let Some(index) = root_command_index(argv, &specs) else {
-        return Ok(false);
+        return Ok(None);
     };
+    let next_is_mcp = || argv.get(index + 1).is_some_and(|arg| arg == "mcp");
     Ok(match argv[index].to_str() {
-        Some("mcp") => true,
-        Some("help") => argv.get(index + 1).and_then(|arg| arg.to_str()) == Some("mcp"),
-        _ => false,
+        Some("mcp") => Some(argv.to_vec()),
+        Some("help") if next_is_mcp() => {
+            let mut rewritten = argv.to_vec();
+            rewritten.remove(index);
+            rewritten.push("--help".into());
+            Some(rewritten)
+        }
+        _ => None,
     })
 }
 
-/// Rewrite `bt help mcp [path...]` to the equivalent `bt mcp [path...] --help`.
-fn rewrite_help_alias(argv: &[OsString], args: &[Arg]) -> Vec<OsString> {
-    let mut argv = argv.to_vec();
-    if let Some(index) = root_command_index(&argv, &global_option_specs(args)) {
-        if argv[index] == "help" {
-            argv.remove(index);
-            argv.push("--help".into());
-        }
-    }
-    argv
-}
-
-fn normalize_global_args(argv: &[OsString], args: &[Arg]) -> Vec<OsString> {
-    let specs = global_option_specs(args);
-    let mut normalized = Vec::with_capacity(argv.len());
+/// Move global options ahead of the `mcp` namespace so clap sees them even
+/// when they follow a dynamic tool name.
+fn normalize_global_args(argv: &[OsString], specs: &[GlobalOptionSpec]) -> Vec<OsString> {
     let mut global = Vec::new();
-    if let Some(program) = argv.first() {
-        normalized.push(program.clone());
-    }
+    let mut rest = Vec::with_capacity(argv.len());
     let mut index = 1;
     while index < argv.len() {
         let token = argv[index].to_string_lossy();
         if token == "--" {
-            normalized.extend(argv[index..].iter().cloned());
+            rest.extend_from_slice(&argv[index..]);
             break;
         }
-        let matched = if let Some(name) = token.strip_prefix("--") {
-            let name = name.split_once('=').map_or(name, |(name, _)| name);
-            specs
-                .iter()
-                .find(|(long, _, _)| long.as_deref() == Some(name))
-                .map(|(_, _, takes_value)| *takes_value)
-                .map(|takes_value| (takes_value, token.contains('=')))
-        } else if token.starts_with('-') && token.len() >= 2 {
-            let short = token.chars().nth(1);
-            specs
-                .iter()
-                .find(|(_, candidate, _)| *candidate == short)
-                .map(|(_, _, takes_value)| *takes_value)
-                .map(|takes_value| (takes_value, token.len() > 2))
+        if let Some(width) = global_option_width(&token, specs) {
+            let end = (index + width).min(argv.len());
+            global.extend_from_slice(&argv[index..end]);
+            index = end;
         } else {
-            None
-        };
-        if let Some((takes_value, attached_value)) = matched {
-            global.push(argv[index].clone());
-            index += 1;
-            if takes_value && !attached_value && index < argv.len() {
-                global.push(argv[index].clone());
-                index += 1;
-            }
-        } else {
-            normalized.push(argv[index].clone());
+            rest.push(argv[index].clone());
             index += 1;
         }
     }
-    normalized.splice(1..1, global);
-    normalized
+    argv.first()
+        .cloned()
+        .into_iter()
+        .chain(global)
+        .chain(rest)
+        .collect()
 }
 
 use braintrust_sdk_rust::api::backend::mcp::{McpSession, Tool, ToolResult};
@@ -178,17 +150,14 @@ pub fn try_main(argv: &[std::ffi::OsString]) -> Result<()> {
 
 async fn run(argv: &[std::ffi::OsString]) -> Result<()> {
     let global_args = global_args()?;
-    let argv = &rewrite_help_alias(argv, &global_args);
-    let normalized_argv = normalize_global_args(argv, &global_args);
+    let normalized_argv = normalize_global_args(argv, &global_option_specs(&global_args));
     // The MCP namespace is intentionally discovered only on this path. Resolve
     // the same profile/API-key configuration used by the rest of the CLI.
-    let mut preflight = Command::new("bt")
+    let preflight = Command::new("bt")
         .disable_help_flag(true)
-        .disable_version_flag(true);
-    for arg in &global_args {
-        preflight = preflight.arg(arg.clone());
-    }
-    let preflight = preflight.subcommand(Command::new("mcp").allow_external_subcommands(true));
+        .disable_version_flag(true)
+        .args(&global_args)
+        .subcommand(Command::new("mcp").allow_external_subcommands(true));
     let preflight_argv: Vec<OsString> = normalized_argv
         .iter()
         .filter(|arg| !matches!(arg.to_str(), Some("--help" | "-h" | "--version" | "-V")))
@@ -208,21 +177,19 @@ async fn run(argv: &[std::ffi::OsString]) -> Result<()> {
     }
     crate::configure_output(&base.login);
     crate::apply_runtime_env_overrides(&mut base.login);
-    // Help for `mcp`, `mcp list`, and `mcp run` does not depend on a specific
-    // tool, so it must work without credentials or a reachable server. When
-    // tools can be discovered, the dynamic help below also lists them.
-    let static_command = cli_command(static_run_command(), &global_args);
-    let help_requested = matches!(
-        static_command.clone().try_get_matches_from(normalized_argv.iter().cloned()),
-        Err(error) if is_help_error(&error)
-    );
     let (mut client, tools) = match discover_tools(&base).await {
         Ok(discovered) => discovered,
-        Err(_) if help_requested => {
-            parse_matches(static_command, normalized_argv)?;
-            return Ok(());
+        // Help for `mcp`, `mcp list`, and `mcp run` does not depend on a
+        // specific tool, so show it without credentials or a reachable server.
+        Err(error) => {
+            let static_command = cli_command(static_run_command(), &global_args);
+            return match static_command.try_get_matches_from(&normalized_argv) {
+                Err(help) if is_help_error(&help) => {
+                    help.print().context("failed to print command help")
+                }
+                _ => Err(error),
+            };
         }
-        Err(error) => return Err(error),
     };
 
     let mut run = run_command();
@@ -327,13 +294,10 @@ fn cli_command(run: Command, global_args: &[Arg]) -> Command {
         .arg_required_else_help(true)
         .subcommand(list)
         .subcommand(run);
-    let mut command = Command::new("bt")
+    Command::new("bt")
         .version(crate::CLI_VERSION)
-        .subcommand(mcp);
-    for arg in global_args {
-        command = command.arg(arg.clone());
-    }
-    command
+        .args(global_args)
+        .subcommand(mcp)
 }
 
 fn is_help_error(error: &clap::Error) -> bool {
@@ -351,12 +315,7 @@ fn parse_matches(
     match command.try_get_matches_from(argv) {
         Ok(matches) => Ok(Some(matches)),
         Err(error)
-            if matches!(
-                error.kind(),
-                clap::error::ErrorKind::DisplayHelp
-                    | clap::error::ErrorKind::DisplayVersion
-                    | clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
-            ) =>
+            if is_help_error(&error) || error.kind() == clap::error::ErrorKind::DisplayVersion =>
         {
             error.print().context("failed to print command help")?;
             Ok(None)
@@ -886,7 +845,7 @@ mod tests {
             vec!["bt", "-pwork", "mcp", "search_docs"],
         ] {
             let argv = argv.into_iter().map(OsString::from).collect::<Vec<_>>();
-            assert!(is_mcp_invocation(&argv).unwrap());
+            assert!(invocation_argv(&argv).unwrap().is_some());
         }
     }
 
@@ -896,32 +855,30 @@ mod tests {
             .into_iter()
             .map(OsString::from)
             .collect::<Vec<_>>();
-        assert!(!is_mcp_invocation(&argv).unwrap());
+        assert!(invocation_argv(&argv).unwrap().is_none());
 
         let positional = ["bt", "status", "mcp"]
             .into_iter()
             .map(OsString::from)
             .collect::<Vec<_>>();
-        assert!(!is_mcp_invocation(&positional).unwrap());
+        assert!(invocation_argv(&positional).unwrap().is_none());
     }
 
     #[test]
     fn routes_help_alias_to_mcp_help() {
-        let args = global_args().unwrap();
         let argv = |items: &[&str]| items.iter().map(OsString::from).collect::<Vec<_>>();
-
-        let alias = argv(&["bt", "--profile", "work", "help", "mcp", "run"]);
-        assert!(is_mcp_invocation(&alias).unwrap());
         assert_eq!(
-            rewrite_help_alias(&alias, &args),
-            argv(&["bt", "--profile", "work", "mcp", "run", "--help"])
+            invocation_argv(&argv(&["bt", "--profile", "work", "help", "mcp", "run"])).unwrap(),
+            Some(argv(&["bt", "--profile", "work", "mcp", "run", "--help"]))
         );
-
-        assert!(!is_mcp_invocation(&argv(&["bt", "help", "status"])).unwrap());
-        assert!(!is_mcp_invocation(&argv(&["bt", "help"])).unwrap());
+        assert_eq!(
+            invocation_argv(&argv(&["bt", "help", "status"])).unwrap(),
+            None
+        );
+        assert_eq!(invocation_argv(&argv(&["bt", "help"])).unwrap(), None);
         // A tool argument named `help` is not the alias.
         let tool_arg = argv(&["bt", "mcp", "run", "search_docs", "--query", "help"]);
-        assert_eq!(rewrite_help_alias(&tool_arg, &args), tool_arg);
+        assert_eq!(invocation_argv(&tool_arg).unwrap(), Some(tool_arg));
     }
 
     #[test]
@@ -941,7 +898,7 @@ mod tests {
         .into_iter()
         .map(OsString::from)
         .collect::<Vec<_>>();
-        let normalized = normalize_global_args(&argv, &args);
+        let normalized = normalize_global_args(&argv, &global_option_specs(&args));
         assert_eq!(
             normalized,
             [

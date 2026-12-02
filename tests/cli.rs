@@ -358,7 +358,7 @@ fn top_level_help_shows_mcp() {
         ));
 }
 
-fn logged_out_bt_command(home: &std::path::Path) -> Command {
+fn logged_out_bt_command(home: &Path) -> Command {
     let mut cmd = bt_command();
     clear_braintrust_auth_env(&mut cmd);
     cmd.env("HOME", home)

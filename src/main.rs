@@ -362,12 +362,12 @@ fn try_main() -> Result<()> {
         return Ok(());
     }
 
-    if mcp::is_mcp_invocation(&argv)? {
+    if let Some(mcp_argv) = mcp::invocation_argv(&argv)? {
         JSON_OUTPUT_REQUESTED.store(
             argv.iter().any(|arg| arg == "--json"),
             std::sync::atomic::Ordering::Relaxed,
         );
-        return mcp::try_main(&argv);
+        return mcp::try_main(&mcp_argv);
     }
 
     let matches = Cli::command().get_matches_from(&argv);
