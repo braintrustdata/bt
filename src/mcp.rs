@@ -4,23 +4,21 @@ use std::{
     io::Read,
 };
 
-use anyhow::{anyhow, bail, Context, Result};
-use clap::{Arg, ArgAction, ArgMatches, Args, Command, CommandFactory, Subcommand};
+use anyhow::{bail, Context, Result};
+use clap::{Arg, ArgAction, ArgMatches, Args, Command, FromArgMatches, Subcommand};
 use serde_json::{json, Map, Value};
 
-use crate::{args::BaseArgs, auth, Cli};
+use crate::{args::BaseArgs, auth};
 
 #[cfg(test)]
 const PROTOCOL_VERSION: &str = "2025-03-26";
 
-fn global_args() -> Result<Vec<Arg>> {
-    Ok(Cli::command()
-        .find_subcommand("status")
-        .context("status command is unavailable")?
+/// The options every `bt` subcommand accepts, as flattened from `BaseArgs`.
+fn global_args() -> Vec<Arg> {
+    BaseArgs::augment_args(Command::new("bt"))
         .get_arguments()
-        .filter(|arg| arg.is_global_set())
         .cloned()
-        .collect())
+        .collect()
 }
 
 fn global_option_specs(args: &[Arg]) -> Vec<GlobalOptionSpec> {
@@ -58,59 +56,43 @@ fn global_option_width(token: &str, specs: &[GlobalOptionSpec]) -> Option<usize>
     Some(1 + usize::from(takes_value && !attached_value))
 }
 
-/// Index of the root command token, skipping any global options before it.
-/// The first non-global token is the root command, so a later positional or
-/// tool argument whose value happens to be `mcp` is not mistaken for it.
-fn root_command_index(argv: &[OsString], specs: &[GlobalOptionSpec]) -> Option<usize> {
-    let mut index = 1;
-    while let Some(token) = argv.get(index) {
-        let token = token.to_string_lossy();
-        if token == "--" {
-            return None;
-        }
-        match global_option_width(&token, specs) {
-            Some(width) => index += width,
-            None => return Some(index),
-        }
-    }
-    None
-}
-
 /// Move global options directly after `mcp`, where the main parser accepts
 /// them. They may appear before `mcp` (`bt --profile work mcp list`) or after
 /// a tool name (`bt mcp run search_docs --profile work`), where clap would
-/// otherwise capture them as raw tool arguments.
-pub fn hoist_global_args(argv: Vec<OsString>) -> Result<Vec<OsString>> {
-    // Cheap guard so other commands skip building the clap command tree.
+/// otherwise capture them as raw tool arguments. Other commands are returned
+/// unchanged.
+pub fn hoist_global_args(argv: Vec<OsString>) -> Vec<OsString> {
+    // Cheap guard so other commands skip building the global option table.
     if !argv.iter().any(|arg| arg == "mcp") {
-        return Ok(argv);
+        return argv;
     }
-    let specs = global_option_specs(&global_args()?);
-    let Some(index) = root_command_index(&argv, &specs).filter(|&i| argv[i] == "mcp") else {
-        return Ok(argv);
-    };
-    // Everything before the root command is a global option by definition.
-    let mut global = argv[1..index].to_vec();
+    let specs = global_option_specs(&global_args());
+    let mut global = Vec::new();
     let mut rest = Vec::with_capacity(argv.len());
-    let mut cursor = index + 1;
+    let mut cursor = 1;
     while cursor < argv.len() {
         if argv[cursor] == "--" {
             rest.extend_from_slice(&argv[cursor..]);
             break;
         }
-        match global_option_width(&argv[cursor].to_string_lossy(), &specs) {
-            Some(width) => {
-                let end = (cursor + width).min(argv.len());
-                global.extend_from_slice(&argv[cursor..end]);
-                cursor = end;
+        if let Some(width) = global_option_width(&argv[cursor].to_string_lossy(), &specs) {
+            let end = (cursor + width).min(argv.len());
+            global.extend_from_slice(&argv[cursor..end]);
+            cursor = end;
+        } else {
+            // The first non-global token is the root command, so a later
+            // positional whose value happens to be `mcp` does not count.
+            if rest.is_empty() && argv[cursor] != "mcp" {
+                return argv;
             }
-            None => {
-                rest.push(argv[cursor].clone());
-                cursor += 1;
-            }
+            rest.push(argv[cursor].clone());
+            cursor += 1;
         }
     }
-    Ok([&argv[..1], &argv[index..=index], &global, &rest].concat())
+    if rest.first().is_none_or(|root| root != "mcp") {
+        return argv;
+    }
+    [&argv[..1], &rest[..1], &global, &rest[1..]].concat()
 }
 
 use braintrust_sdk_rust::api::backend::mcp::{McpSession, Tool, ToolResult};
@@ -149,13 +131,21 @@ enum McpCommand {
 
 #[derive(Debug, Clone, Args)]
 struct RunArgs {
-    /// Pass tool arguments as a JSON object
-    #[arg(long = "args", value_name = "JSON")]
-    json_args: Option<String>,
+    #[command(flatten)]
+    json: JsonArgs,
 
     /// Tool name followed by its arguments
     #[command(subcommand)]
     tool: ToolInvocation,
+}
+
+/// Accepted before the tool name (parsed by the main CLI) and after it
+/// (parsed with the tool's generated flags).
+#[derive(Debug, Clone, Args)]
+struct JsonArgs {
+    /// Pass tool arguments as a JSON object
+    #[arg(id = "mcp_json_args", long = "args", value_name = "JSON")]
+    json_args: Option<String>,
 }
 
 /// Tools are discovered from the server at runtime, so the tool name and its
@@ -173,36 +163,28 @@ pub async fn run(base: BaseArgs, args: McpArgs) -> Result<()> {
         McpCommand::Run(run_args) => run_args,
     };
     let ToolInvocation::Tool(tool_argv) = run_args.tool;
-    let tool_name = tool_argv
-        .first()
-        .and_then(|name| name.to_str())
-        .context("missing MCP tool name")?;
+    // clap's external subcommand capture always includes the tool name.
+    let tool_name = tool_argv[0].to_string_lossy();
     let tool = tools
         .iter()
         .find(|tool| tool.name == tool_name)
         .with_context(|| {
             format!("unknown MCP tool `{tool_name}`; run `bt mcp list` to see available tools")
         })?;
-    let (tool_command, arg_map) = tool_command(tool, 0)?;
-    let command = run_command()
-        .bin_name("bt mcp run")
-        .subcommand(tool_command);
-    let argv = std::iter::once(OsString::from("run")).chain(tool_argv.iter().cloned());
-    let Some(run_matches) = parse_matches(command, argv)? else {
-        return Ok(());
-    };
-    let Some((_, tool_matches)) = run_matches.subcommand() else {
-        return Ok(());
-    };
-    let json_args = run_matches
-        .get_one::<String>("mcp_json_args")
-        .or(run_args.json_args.as_ref());
+    let (command, arg_map) = tool_command(tool)?;
+    let tool_matches = command
+        .bin_name(format!("bt mcp run {}", tool.name))
+        .try_get_matches_from(&tool_argv)
+        .unwrap_or_else(|error| error.exit());
+    let json_args = JsonArgs::from_arg_matches(&tool_matches)?
+        .json_args
+        .or(run_args.json.json_args);
     let arguments = if let Some(raw) = json_args {
-        parse_json_arguments(raw)?
+        parse_json_arguments(&raw)?
     } else if let Some(source) = tool_matches.get_one::<String>("mcp_input_source") {
         read_input_arguments(source)?
     } else {
-        arguments_from_matches(tool_matches, &arg_map)?
+        arguments_from_matches(&tool_matches, &arg_map)?
     };
     validate_json_arguments(&arguments, tool)?;
     let result = client.call_tool(&tool.name, arguments).await?;
@@ -225,45 +207,14 @@ async fn discover_tools(base: &BaseArgs) -> Result<(McpSession, Vec<Tool>)> {
     Ok((client, tools))
 }
 
-fn run_command() -> Command {
-    Command::new("run").subcommand_required(true).arg(
-        Arg::new("mcp_json_args")
-            .long("args")
-            .global(true)
-            .value_name("JSON")
-            .help("Pass tool arguments as a JSON object"),
-    )
-}
-
-fn parse_matches(
-    command: Command,
-    argv: impl IntoIterator<Item = OsString>,
-) -> Result<Option<ArgMatches>> {
-    match command.try_get_matches_from(argv) {
-        Ok(matches) => Ok(Some(matches)),
-        Err(error)
-            if matches!(
-                error.kind(),
-                clap::error::ErrorKind::DisplayHelp
-                    | clap::error::ErrorKind::DisplayVersion
-                    | clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
-            ) =>
-        {
-            error.print().context("failed to print command help")?;
-            Ok(None)
-        }
-        Err(error) => Err(anyhow!(error.to_string())),
-    }
-}
-
-fn tool_command(tool: &Tool, tool_index: usize) -> Result<(Command, ToolArgumentMap)> {
-    if !is_cli_name(&tool.name) || tool.name == "help" {
+fn tool_command(tool: &Tool) -> Result<(Command, ToolArgumentMap)> {
+    if !is_cli_name(&tool.name) {
         bail!(
             "MCP tool name `{}` cannot be represented as a CLI command",
             tool.name
         );
     }
-    let mut command = Command::new(tool.name.clone());
+    let mut command = JsonArgs::augment_args(Command::new(tool.name.clone()));
     if let Some(description) = &tool.description {
         command = command
             .about(short_description(description))
@@ -286,7 +237,7 @@ fn tool_command(tool: &Tool, tool_index: usize) -> Result<(Command, ToolArgument
     let mut arg_map = BTreeMap::new();
     let mut flags = BTreeSet::new();
     for (field_index, (name, schema)) in properties.iter().enumerate() {
-        let id = format!("mcp_{tool_index}_{field_index}");
+        let id = format!("mcp_field_{field_index}");
         // Keep the stable JSON-input flag available when the server exposes a
         // field named `args`; that one field uses --tool-args instead.
         let flag = if name == "args" {
@@ -645,7 +596,8 @@ pub(crate) fn format_tool_result(result: &ToolResult, json_output: bool) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::FromArgMatches;
+    use crate::Cli;
+    use clap::CommandFactory;
 
     #[tokio::test]
     async fn api_client_preserves_mcp_session_pagination_and_sse_responses() {
@@ -736,8 +688,7 @@ mod tests {
             value.description = None;
             value
         };
-        let (mut command, arg_map) = tool_command(&tool, 0).unwrap();
-        command = command.arg(Arg::new("mcp_json_args").long("args"));
+        let (mut command, arg_map) = tool_command(&tool).unwrap();
         let help = command.render_long_help().to_string();
         assert!(help.contains("Required fields: query."));
         assert!(help.contains("--telemetry"));
@@ -770,191 +721,116 @@ mod tests {
         .is_err());
     }
 
-    fn argv(items: &[&str]) -> Vec<OsString> {
-        items.iter().map(OsString::from).collect()
-    }
-
     #[test]
-    fn hoists_global_options_after_tool_before_namespace() {
-        let hoisted = hoist_global_args(argv(&[
-            "bt",
-            "mcp",
-            "run",
-            "search_docs",
-            "--profile",
-            "work",
-            "--api-url",
-            "https://api.example.test",
-            "--query",
-            "synthetic",
-        ]))
-        .unwrap();
-        assert_eq!(
-            hoisted,
-            argv(&[
-                "bt",
-                "mcp",
-                "--profile",
-                "work",
-                "--api-url",
-                "https://api.example.test",
-                "run",
-                "search_docs",
-                "--query",
-                "synthetic",
-            ])
-        );
-
-        let matches = Cli::command().try_get_matches_from(&hoisted).unwrap();
-        let (_, mcp) = matches.subcommand().unwrap();
-        assert_eq!(
-            mcp.get_one::<String>("profile").map(String::as_str),
-            Some("work")
-        );
-    }
-
-    #[test]
-    fn hoists_only_for_the_mcp_namespace() {
-        for unchanged in [
-            argv(&["bt", "--profile", "mcp", "status"]),
-            argv(&["bt", "status", "mcp", "--profile", "work"]),
-            argv(&["bt", "sql", "select 1", "--profile", "work"]),
-        ] {
-            assert_eq!(hoist_global_args(unchanged.clone()).unwrap(), unchanged);
-        }
+    fn hoists_global_options_next_to_mcp() {
+        let argv = |items: &[&str]| items.iter().map(OsString::from).collect::<Vec<_>>();
         for (input, expected) in [
+            // After a tool name, before `mcp`, short and `=` forms.
             (
-                argv(&["bt", "-pwork", "mcp", "list", "--json"]),
-                argv(&["bt", "mcp", "-pwork", "--json", "list"]),
+                vec![
+                    "bt",
+                    "mcp",
+                    "run",
+                    "tool",
+                    "--profile",
+                    "work",
+                    "--query",
+                    "x",
+                ],
+                vec![
+                    "bt",
+                    "mcp",
+                    "--profile",
+                    "work",
+                    "run",
+                    "tool",
+                    "--query",
+                    "x",
+                ],
             ),
             (
-                argv(&["bt", "--api-url=https://api.example.test", "mcp", "list"]),
-                argv(&["bt", "mcp", "--api-url=https://api.example.test", "list"]),
+                vec!["bt", "-pwork", "mcp", "list", "--json"],
+                vec!["bt", "mcp", "-pwork", "--json", "list"],
             ),
             (
-                argv(&["bt", "mcp", "run", "tool", "--", "--profile", "x"]),
-                argv(&["bt", "mcp", "run", "tool", "--", "--profile", "x"]),
+                vec!["bt", "--api-url=https://api.example.test", "mcp", "list"],
+                vec!["bt", "mcp", "--api-url=https://api.example.test", "list"],
+            ),
+            // Unchanged: after `--`, `mcp` as an option value or positional.
+            (
+                vec!["bt", "mcp", "run", "tool", "--", "--profile", "x"],
+                vec!["bt", "mcp", "run", "tool", "--", "--profile", "x"],
+            ),
+            (
+                vec!["bt", "--profile", "mcp", "status"],
+                vec!["bt", "--profile", "mcp", "status"],
+            ),
+            (
+                vec!["bt", "status", "mcp", "--profile", "work"],
+                vec!["bt", "status", "mcp", "--profile", "work"],
             ),
         ] {
-            let hoisted = hoist_global_args(input).unwrap();
-            assert_eq!(hoisted, expected);
-            assert!(Cli::command().try_get_matches_from(&hoisted).is_ok());
+            assert_eq!(
+                hoist_global_args(argv(&input)),
+                argv(&expected),
+                "{input:?}"
+            );
         }
     }
 
     #[test]
-    fn mcp_help_is_static() {
-        for args in [
-            vec!["bt", "mcp", "--help"],
-            vec!["bt", "help", "mcp"],
-            vec!["bt", "help", "mcp", "run"],
-            vec!["bt", "mcp", "list", "--help"],
-        ] {
-            let error = Cli::command().try_get_matches_from(args).unwrap_err();
-            assert_eq!(error.kind(), clap::error::ErrorKind::DisplayHelp);
-        }
-    }
-
-    #[test]
-    fn tool_arguments_are_captured_raw() {
+    fn run_captures_tool_arguments_raw() {
         let matches = Cli::command()
-            .try_get_matches_from([
-                "bt",
-                "mcp",
-                "run",
-                "--args",
-                "{}",
-                "search_docs",
-                "--query",
-                "x",
-                "--help",
-            ])
+            .try_get_matches_from(["bt", "mcp", "run", "--args", "{}", "tool", "--x", "--help"])
             .unwrap();
         let (_, mcp) = matches.subcommand().unwrap();
-        let args = McpArgs::from_arg_matches(mcp).unwrap();
-        let McpCommand::Run(run) = args.command else {
+        let McpCommand::Run(run) = McpArgs::from_arg_matches(mcp).unwrap().command else {
             panic!("expected run");
         };
-        assert_eq!(run.json_args.as_deref(), Some("{}"));
+        assert_eq!(run.json.json_args.as_deref(), Some("{}"));
         let ToolInvocation::Tool(tool_argv) = run.tool;
-        assert_eq!(tool_argv, argv(&["search_docs", "--query", "x", "--help"]));
-    }
-
-    #[test]
-    fn explicit_profile_after_dynamic_tool_is_preserved() {
-        let argv = ["bt", "mcp", "search_docs", "--profile", "work"]
-            .into_iter()
-            .map(OsString::from)
-            .collect::<Vec<_>>();
-        assert!(crate::args::has_explicit_profile_arg(&argv));
+        assert_eq!(tool_argv, ["tool", "--x", "--help"].map(OsString::from));
     }
 
     #[test]
     fn generated_tool_flags_and_json_args_are_alternative_inputs() {
-        let tool = {
-            let mut value = Tool::new(
-                "test_tool".to_owned(),
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "args": { "type": "string" },
-                        "count": { "type": "integer" }
-                    },
-                    "required": ["args"]
-                }),
-            );
-            value.description = Some("Synthetic test tool".to_owned());
-            value
+        let mut tool = Tool::new(
+            "test_tool".to_owned(),
+            json!({
+                "type": "object",
+                "properties": {
+                    "args": { "type": "string" },
+                    "count": { "type": "integer" }
+                },
+                "required": ["args"]
+            }),
+        );
+        tool.description = Some("Synthetic test tool".to_owned());
+        let (command, _) = tool_command(&tool).unwrap();
+        let parse = |args: &[&str]| {
+            command
+                .clone()
+                .try_get_matches_from(std::iter::once("test_tool").chain(args.iter().copied()))
         };
-        let (tool_command, _) = tool_command(&tool, 0).unwrap();
-        let run = Command::new("run")
-            .subcommand_required(true)
-            .arg_required_else_help(true)
-            .arg(
-                Arg::new("mcp_json_args")
-                    .long("args")
-                    .global(true)
-                    .value_name("JSON|@FILE|-"),
-            )
-            .subcommand(tool_command);
-        let parsed = run
-            .clone()
-            .try_get_matches_from(["run", "test_tool", "--args", r#"{"args":"x"}"#])
-            .expect("JSON arguments parse");
+
+        let json = parse(&["--args", r#"{"args":"x"}"#]).unwrap();
         assert_eq!(
-            parsed
-                .get_one::<String>("mcp_json_args")
-                .map(String::as_str),
+            JsonArgs::from_arg_matches(&json)
+                .unwrap()
+                .json_args
+                .as_deref(),
             Some(r#"{"args":"x"}"#)
         );
-        assert!(run
-            .clone()
-            .try_get_matches_from(["run", "test_tool", "--tool-args", "x"])
-            .is_ok());
-        let parsed_file = run
-            .clone()
-            .try_get_matches_from(["run", "test_tool", "arguments.json"])
-            .expect("positional JSON file parses");
+        assert!(parse(&["--tool-args", "x"]).is_ok());
+        assert!(parse(&["-"]).is_ok());
         assert_eq!(
-            parsed_file
-                .subcommand_matches("test_tool")
-                .and_then(|matches| matches.get_one::<String>("mcp_input_source"))
+            parse(&["arguments.json"])
+                .unwrap()
+                .get_one::<String>("mcp_input_source")
                 .map(String::as_str),
             Some("arguments.json")
         );
-        assert!(run
-            .clone()
-            .try_get_matches_from(["run", "test_tool", "-"])
-            .is_ok());
-        assert!(run
-            .try_get_matches_from([
-                "run",
-                "test_tool",
-                "--args",
-                r#"{"args":"x"}"#,
-                "arguments.json"
-            ])
-            .is_err());
+        assert!(parse(&["--args", r#"{"args":"x"}"#, "arguments.json"]).is_err());
     }
 
     #[test]

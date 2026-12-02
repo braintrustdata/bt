@@ -367,7 +367,7 @@ fn try_main() -> Result<()> {
         return Ok(());
     }
 
-    let argv = mcp::hoist_global_args(argv)?;
+    let argv = mcp::hoist_global_args(argv);
     let matches = Cli::command().get_matches_from(&argv);
     let mut cli = Cli::from_arg_matches(&matches).expect("clap matches should parse");
     if let Commands::Status(cmd) = &mut cli.command {

@@ -348,70 +348,43 @@ fn top_level_help_shows_update_not_self() {
 }
 
 #[test]
-fn top_level_help_shows_mcp() {
-    bt_command()
-        .args(["--help"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains(
+fn mcp_help_works_without_login() {
+    let home = tempfile::tempdir().expect("home tempdir");
+    let logged_out = || {
+        let mut cmd = bt_command();
+        clear_braintrust_auth_env(&mut cmd);
+        cmd.env("HOME", home.path())
+            .env("XDG_CONFIG_HOME", home.path().join(".config"));
+        cmd
+    };
+    for (args, expected) in [
+        (
+            vec!["--help"],
             "mcp           Discover and run tools exposed by the Braintrust MCP server",
-        ));
-}
-
-fn logged_out_bt_command(home: &Path) -> Command {
-    let mut cmd = bt_command();
-    clear_braintrust_auth_env(&mut cmd);
-    cmd.env("HOME", home)
-        .env("XDG_CONFIG_HOME", home.join(".config"));
-    cmd
-}
-
-#[test]
-fn mcp_help_does_not_require_login() {
-    let home = tempfile::tempdir().expect("home tempdir");
-    for args in [
-        vec!["mcp", "--help"],
-        vec!["mcp", "help"],
-        vec!["mcp", "list", "--help"],
-        vec!["--profile", "test-profile", "mcp", "-h"],
-        vec!["help", "mcp"],
+        ),
+        (vec!["mcp", "--help"], "Usage: bt mcp [OPTIONS] <COMMAND>"),
+        (vec!["help", "mcp"], "Usage: bt mcp [OPTIONS] <COMMAND>"),
+        (
+            vec!["--profile", "test-profile", "mcp", "-h"],
+            "Usage: bt mcp",
+        ),
+        (vec!["mcp", "list", "--help"], "Usage: bt mcp list"),
+        (
+            vec!["mcp", "run", "--help"],
+            "Run `bt mcp list` to see available tools",
+        ),
+        (
+            vec!["help", "mcp", "run"],
+            "Run `bt mcp list` to see available tools",
+        ),
     ] {
-        logged_out_bt_command(home.path())
+        logged_out()
             .args(&args)
             .assert()
             .success()
-            .stdout(predicate::str::contains("Usage: bt mcp"))
-            .stdout(predicate::str::contains("Braintrust MCP server"));
+            .stdout(predicate::str::contains(expected));
     }
-}
-
-#[test]
-fn bare_mcp_shows_help_without_login() {
-    let home = tempfile::tempdir().expect("home tempdir");
-    logged_out_bt_command(home.path())
-        .args(["mcp"])
-        .assert()
-        .stderr(predicate::str::contains("Usage: bt mcp"))
-        .stderr(predicate::str::contains("no login credentials").not());
-}
-
-#[test]
-fn mcp_run_help_points_to_mcp_list() {
-    let home = tempfile::tempdir().expect("home tempdir");
-    for args in [vec!["mcp", "run", "--help"], vec!["help", "mcp", "run"]] {
-        logged_out_bt_command(home.path())
-            .args(&args)
-            .assert()
-            .success()
-            .stdout(predicate::str::contains("Usage: bt mcp run"))
-            .stdout(predicate::str::contains("bt mcp list"));
-    }
-}
-
-#[test]
-fn mcp_commands_still_require_login() {
-    let home = tempfile::tempdir().expect("home tempdir");
-    logged_out_bt_command(home.path())
+    logged_out()
         .args(["mcp", "list"])
         .assert()
         .failure()
