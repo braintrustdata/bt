@@ -358,6 +358,67 @@ fn top_level_help_shows_mcp() {
         ));
 }
 
+fn logged_out_bt_command(home: &std::path::Path) -> Command {
+    let mut cmd = bt_command();
+    clear_braintrust_auth_env(&mut cmd);
+    cmd.env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"));
+    cmd
+}
+
+#[test]
+fn mcp_help_does_not_require_login() {
+    let home = tempfile::tempdir().expect("home tempdir");
+    for args in [
+        vec!["mcp", "--help"],
+        vec!["mcp", "help"],
+        vec!["mcp", "list", "--help"],
+        vec!["--profile", "test-profile", "mcp", "-h"],
+        vec!["help", "mcp"],
+        vec!["--profile", "test-profile", "help", "mcp"],
+    ] {
+        logged_out_bt_command(home.path())
+            .args(&args)
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("Usage: bt mcp"))
+            .stdout(predicate::str::contains("Braintrust MCP server"));
+    }
+}
+
+#[test]
+fn bare_mcp_shows_help_without_login() {
+    let home = tempfile::tempdir().expect("home tempdir");
+    logged_out_bt_command(home.path())
+        .args(["mcp"])
+        .assert()
+        .stderr(predicate::str::contains("Usage: bt mcp"))
+        .stderr(predicate::str::contains("no login credentials").not());
+}
+
+#[test]
+fn mcp_run_help_without_login_explains_how_to_list_tools() {
+    let home = tempfile::tempdir().expect("home tempdir");
+    for args in [vec!["mcp", "run", "--help"], vec!["help", "mcp", "run"]] {
+        logged_out_bt_command(home.path())
+            .args(&args)
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("Usage: bt mcp run"))
+            .stdout(predicate::str::contains("bt login"));
+    }
+}
+
+#[test]
+fn mcp_commands_still_require_login() {
+    let home = tempfile::tempdir().expect("home tempdir");
+    logged_out_bt_command(home.path())
+        .args(["mcp", "list"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("no login credentials found"));
+}
+
 #[test]
 fn top_level_help_shows_profiles() {
     bt_command()

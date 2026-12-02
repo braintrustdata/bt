@@ -35,9 +35,11 @@ fn global_option_specs(args: &[Arg]) -> Vec<(Option<String>, Option<char>, bool)
         .collect()
 }
 
-/// Detect the MCP namespace even when global options appear before it.
-pub fn is_mcp_invocation(argv: &[OsString]) -> Result<bool> {
-    let specs = global_option_specs(&global_args()?);
+/// Index of the root command token, skipping any global options before it.
+fn root_command_index(
+    argv: &[OsString],
+    specs: &[(Option<String>, Option<char>, bool)],
+) -> Option<usize> {
     let mut index = 1;
     while index < argv.len() {
         let Some(token) = argv[index].to_str() else {
@@ -45,10 +47,7 @@ pub fn is_mcp_invocation(argv: &[OsString]) -> Result<bool> {
             continue;
         };
         if token == "--" {
-            return Ok(false);
-        }
-        if token == "mcp" {
-            return Ok(true);
+            return None;
         }
         if let Some((name, _)) = token.strip_prefix("--").and_then(|s| s.split_once('=')) {
             if specs
@@ -77,9 +76,35 @@ pub fn is_mcp_invocation(argv: &[OsString]) -> Result<bool> {
         }
         // The first non-global token is the root command. Do not mistake a
         // later positional or tool argument whose value happens to be `mcp`.
-        return Ok(false);
+        return Some(index);
     }
-    Ok(false)
+    None
+}
+
+/// Detect the MCP namespace even when global options appear before it.
+/// `bt help mcp ...` is also routed here because clap does not know `mcp`.
+pub fn is_mcp_invocation(argv: &[OsString]) -> Result<bool> {
+    let specs = global_option_specs(&global_args()?);
+    let Some(index) = root_command_index(argv, &specs) else {
+        return Ok(false);
+    };
+    Ok(match argv[index].to_str() {
+        Some("mcp") => true,
+        Some("help") => argv.get(index + 1).and_then(|arg| arg.to_str()) == Some("mcp"),
+        _ => false,
+    })
+}
+
+/// Rewrite `bt help mcp [path...]` to the equivalent `bt mcp [path...] --help`.
+fn rewrite_help_alias(argv: &[OsString], args: &[Arg]) -> Vec<OsString> {
+    let mut argv = argv.to_vec();
+    if let Some(index) = root_command_index(&argv, &global_option_specs(args)) {
+        if argv[index] == "help" {
+            argv.remove(index);
+            argv.push("--help".into());
+        }
+    }
+    argv
 }
 
 fn normalize_global_args(argv: &[OsString], args: &[Arg]) -> Vec<OsString> {
@@ -153,6 +178,7 @@ pub fn try_main(argv: &[std::ffi::OsString]) -> Result<()> {
 
 async fn run(argv: &[std::ffi::OsString]) -> Result<()> {
     let global_args = global_args()?;
+    let argv = &rewrite_help_alias(argv, &global_args);
     let normalized_argv = normalize_global_args(argv, &global_args);
     // The MCP namespace is intentionally discovered only on this path. Resolve
     // the same profile/API-key configuration used by the rest of the CLI.
@@ -182,45 +208,31 @@ async fn run(argv: &[std::ffi::OsString]) -> Result<()> {
     }
     crate::configure_output(&base.login);
     crate::apply_runtime_env_overrides(&mut base.login);
-    let auth = auth::fast_login(&base).await?;
-    let api_key = auth
-        .login
-        .api_key()
-        .context("login state missing API key")?;
-    let mut client = McpSession::new(&auth.api_url, &api_key, "bt", env!("CARGO_PKG_VERSION"))?;
-    client.initialize().await?;
-    let tools = client.list_tools().await?;
+    // Help for `mcp`, `mcp list`, and `mcp run` does not depend on a specific
+    // tool, so it must work without credentials or a reachable server. When
+    // tools can be discovered, the dynamic help below also lists them.
+    let static_command = cli_command(static_run_command(), &global_args);
+    let help_requested = matches!(
+        static_command.clone().try_get_matches_from(normalized_argv.iter().cloned()),
+        Err(error) if is_help_error(&error)
+    );
+    let (mut client, tools) = match discover_tools(&base).await {
+        Ok(discovered) => discovered,
+        Err(_) if help_requested => {
+            parse_matches(static_command, normalized_argv)?;
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
 
-    let mut run = Command::new("run")
-        .about("Run a tool exposed by the Braintrust MCP server")
-        .subcommand_required(true)
-        .arg_required_else_help(true)
-        .arg(
-            Arg::new("mcp_json_args")
-                .long("args")
-                .global(true)
-                .value_name("JSON")
-                .help("Pass tool arguments as a JSON object"),
-        );
+    let mut run = run_command();
     let mut input_maps = BTreeMap::new();
     for (index, tool) in tools.iter().enumerate() {
         let (tool_command, arg_map) = tool_command(tool, index)?;
         input_maps.insert(tool.name.clone(), arg_map);
         run = run.subcommand(tool_command);
     }
-    let list = Command::new("list").about("List tools exposed by the Braintrust MCP server");
-    let mcp = Command::new("mcp")
-        .about("Discover and run tools exposed by the Braintrust MCP server")
-        .subcommand_required(true)
-        .arg_required_else_help(true)
-        .subcommand(list)
-        .subcommand(run);
-    let mut command = Command::new("bt")
-        .version(crate::CLI_VERSION)
-        .subcommand(mcp);
-    for arg in global_args {
-        command = command.arg(arg);
-    }
+    let command = cli_command(run, &global_args);
     let Some(matches) = parse_matches(command, normalized_argv.iter().cloned())? else {
         return Ok(());
     };
@@ -268,6 +280,68 @@ async fn run(argv: &[std::ffi::OsString]) -> Result<()> {
         println!("{output}");
     }
     Ok(())
+}
+
+async fn discover_tools(base: &BaseArgs) -> Result<(McpSession, Vec<Tool>)> {
+    let auth = auth::fast_login(base).await?;
+    let api_key = auth
+        .login
+        .api_key()
+        .context("login state missing API key")?;
+    let mut client = McpSession::new(&auth.api_url, &api_key, "bt", env!("CARGO_PKG_VERSION"))?;
+    client.initialize().await?;
+    let tools = client.list_tools().await?;
+    Ok((client, tools))
+}
+
+fn run_command() -> Command {
+    Command::new("run")
+        .about("Run a tool exposed by the Braintrust MCP server")
+        .subcommand_required(true)
+        .arg_required_else_help(true)
+        .arg(
+            Arg::new("mcp_json_args")
+                .long("args")
+                .global(true)
+                .value_name("JSON")
+                .help("Pass tool arguments as a JSON object"),
+        )
+}
+
+/// `run` without discovered tools, used only to render help offline.
+fn static_run_command() -> Command {
+    run_command()
+        .allow_external_subcommands(true)
+        .override_usage("bt mcp run [OPTIONS] <TOOL>")
+        .after_help(
+            "Tools are discovered from the Braintrust MCP server. \
+             Run `bt login` or set BRAINTRUST_API_KEY to list available tools.",
+        )
+}
+
+fn cli_command(run: Command, global_args: &[Arg]) -> Command {
+    let list = Command::new("list").about("List tools exposed by the Braintrust MCP server");
+    let mcp = Command::new("mcp")
+        .about("Discover and run tools exposed by the Braintrust MCP server")
+        .subcommand_required(true)
+        .arg_required_else_help(true)
+        .subcommand(list)
+        .subcommand(run);
+    let mut command = Command::new("bt")
+        .version(crate::CLI_VERSION)
+        .subcommand(mcp);
+    for arg in global_args {
+        command = command.arg(arg.clone());
+    }
+    command
+}
+
+fn is_help_error(error: &clap::Error) -> bool {
+    matches!(
+        error.kind(),
+        clap::error::ErrorKind::DisplayHelp
+            | clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+    )
 }
 
 fn parse_matches(
@@ -829,6 +903,25 @@ mod tests {
             .map(OsString::from)
             .collect::<Vec<_>>();
         assert!(!is_mcp_invocation(&positional).unwrap());
+    }
+
+    #[test]
+    fn routes_help_alias_to_mcp_help() {
+        let args = global_args().unwrap();
+        let argv = |items: &[&str]| items.iter().map(OsString::from).collect::<Vec<_>>();
+
+        let alias = argv(&["bt", "--profile", "work", "help", "mcp", "run"]);
+        assert!(is_mcp_invocation(&alias).unwrap());
+        assert_eq!(
+            rewrite_help_alias(&alias, &args),
+            argv(&["bt", "--profile", "work", "mcp", "run", "--help"])
+        );
+
+        assert!(!is_mcp_invocation(&argv(&["bt", "help", "status"])).unwrap());
+        assert!(!is_mcp_invocation(&argv(&["bt", "help"])).unwrap());
+        // A tool argument named `help` is not the alias.
+        let tool_arg = argv(&["bt", "mcp", "run", "search_docs", "--query", "help"]);
+        assert_eq!(rewrite_help_alias(&tool_arg, &args), tool_arg);
     }
 
     #[test]
