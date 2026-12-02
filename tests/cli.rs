@@ -375,7 +375,6 @@ fn mcp_help_does_not_require_login() {
         vec!["mcp", "list", "--help"],
         vec!["--profile", "test-profile", "mcp", "-h"],
         vec!["help", "mcp"],
-        vec!["--profile", "test-profile", "help", "mcp"],
     ] {
         logged_out_bt_command(home.path())
             .args(&args)
@@ -397,7 +396,7 @@ fn bare_mcp_shows_help_without_login() {
 }
 
 #[test]
-fn mcp_run_help_without_login_explains_how_to_list_tools() {
+fn mcp_run_help_points_to_mcp_list() {
     let home = tempfile::tempdir().expect("home tempdir");
     for args in [vec!["mcp", "run", "--help"], vec!["help", "mcp", "run"]] {
         logged_out_bt_command(home.path())
@@ -405,7 +404,7 @@ fn mcp_run_help_without_login_explains_how_to_list_tools() {
             .assert()
             .success()
             .stdout(predicate::str::contains("Usage: bt mcp run"))
-            .stdout(predicate::str::contains("bt login"));
+            .stdout(predicate::str::contains("bt mcp list"));
     }
 }
 

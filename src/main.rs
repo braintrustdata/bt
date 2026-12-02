@@ -147,6 +147,9 @@ enum Commands {
     Setup(CLIArgs<setup::SetupArgs>),
     /// Manage workflow docs for coding agents
     Docs(CLIArgs<setup::DocsArgs>),
+    /// Discover and run tools exposed by the Braintrust MCP server
+    #[command(arg_required_else_help = true)]
+    Mcp(CLIArgs<mcp::McpArgs>),
     /// Run SQL queries against Braintrust
     Sql(CLIArgs<sql::SqlArgs>),
     /// Log in to Braintrust
@@ -209,6 +212,7 @@ impl Commands {
             Commands::Init(cmd) => &cmd.base,
             Commands::Setup(cmd) => &cmd.base,
             Commands::Docs(cmd) => &cmd.base,
+            Commands::Mcp(cmd) => &cmd.base,
             Commands::Sql(cmd) => &cmd.base,
             Commands::Login(cmd) => &cmd.base,
             Commands::Logout(cmd) => &cmd.base,
@@ -243,6 +247,7 @@ impl Commands {
             Commands::Init(cmd) => &mut cmd.base,
             Commands::Setup(cmd) => &mut cmd.base,
             Commands::Docs(cmd) => &mut cmd.base,
+            Commands::Mcp(cmd) => &mut cmd.base,
             Commands::Sql(cmd) => &mut cmd.base,
             Commands::Login(cmd) => &mut cmd.base,
             Commands::Logout(cmd) => &mut cmd.base,
@@ -272,7 +277,7 @@ impl Commands {
     }
 
     fn verbose_by_default(&self) -> bool {
-        !matches!(self, Commands::Setup(_))
+        !matches!(self, Commands::Setup(_) | Commands::Mcp(_))
     }
 }
 
@@ -362,14 +367,7 @@ fn try_main() -> Result<()> {
         return Ok(());
     }
 
-    if let Some(mcp_argv) = mcp::invocation_argv(&argv)? {
-        JSON_OUTPUT_REQUESTED.store(
-            argv.iter().any(|arg| arg == "--json"),
-            std::sync::atomic::Ordering::Relaxed,
-        );
-        return mcp::try_main(&mcp_argv);
-    }
-
+    let argv = mcp::hoist_global_args(argv)?;
     let matches = Cli::command().get_matches_from(&argv);
     let mut cli = Cli::from_arg_matches(&matches).expect("clap matches should parse");
     if let Commands::Status(cmd) = &mut cli.command {
@@ -407,6 +405,7 @@ fn try_main() -> Result<()> {
             Commands::Sql(cmd) => sql::run(cmd.base, cmd.args).await?,
             Commands::Setup(cmd) => setup::run_setup_top(cmd.base, cmd.args).await?,
             Commands::Docs(cmd) => setup::run_docs_top(cmd.base, cmd.args).await?,
+            Commands::Mcp(cmd) => mcp::run(cmd.base, cmd.args).await?,
             Commands::Eval(cmd) => eval::run(cmd.base, cmd.args).await?,
             Commands::Projects(cmd) => projects::run(cmd.base, cmd.args).await?,
             Commands::Observability(cmd) => observability::run(cmd.base, cmd.args).await?,
