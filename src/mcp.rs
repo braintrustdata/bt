@@ -4,11 +4,11 @@ use std::{
     io::Read,
 };
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use clap::{Arg, ArgAction, ArgMatches, Args, Command, FromArgMatches, Subcommand};
 use serde_json::{json, Map, Value};
 
-use crate::{args::BaseArgs, auth};
+use crate::{args::BaseArgs, auth, error::user_error};
 
 #[cfg(test)]
 const PROTOCOL_VERSION: &str = "2025-03-26";
@@ -168,18 +168,17 @@ pub async fn run(base: BaseArgs, args: McpArgs) -> Result<()> {
     let tool = tools
         .iter()
         .find(|tool| tool.name == tool_name)
-        .with_context(|| {
-            format!("unknown MCP tool `{tool_name}`; run `bt mcp list` to see available tools")
+        .ok_or_else(|| {
+            user_error(anyhow!(
+                "unknown MCP tool `{tool_name}`; run `bt mcp list` to see available tools"
+            ))
         })?;
     let (command, arg_map) = tool_command(tool)?;
-    let tool_matches = command
-        .bin_name(format!("bt mcp run {}", tool.name))
-        .try_get_matches_from(&tool_argv)
-        .unwrap_or_else(|error| error.exit());
-    let json_args = JsonArgs::from_arg_matches(&tool_matches)?
-        .json_args
-        .or(run_args.json.json_args);
-    let arguments = if let Some(raw) = json_args {
+    let command = command.bin_name(format!("bt mcp run {}", tool.name));
+    let Some(tool_matches) = parse_tool_argv(command, &tool_argv, run_args.json.json_args)? else {
+        return Ok(());
+    };
+    let arguments = if let Some(raw) = JsonArgs::from_arg_matches(&tool_matches)?.json_args {
         parse_json_arguments(&raw)?
     } else if let Some(source) = tool_matches.get_one::<String>("mcp_input_source") {
         read_input_arguments(source)?
@@ -205,6 +204,41 @@ async fn discover_tools(base: &BaseArgs) -> Result<(McpSession, Vec<Tool>)> {
     client.initialize().await?;
     let tools = client.list_tools().await?;
     Ok((client, tools))
+}
+
+/// Parse a tool's raw argv against its generated command. `--args` given
+/// before the tool name is passed through so the tool's conflict rules apply
+/// to it too. Help is printed here; other errors go to the shared handler.
+fn parse_tool_argv(
+    command: Command,
+    tool_argv: &[OsString],
+    json_args: Option<String>,
+) -> Result<Option<ArgMatches>> {
+    let (name, rest) = tool_argv.split_first().context("missing MCP tool name")?;
+    let pre_tool_json = json_args
+        .into_iter()
+        .flat_map(|raw| [OsString::from("--args"), OsString::from(raw)]);
+    let argv = std::iter::once(name.clone())
+        .chain(pre_tool_json)
+        .chain(rest.iter().cloned());
+    match command.try_get_matches_from(argv) {
+        Ok(matches) => Ok(Some(matches)),
+        Err(error)
+            if matches!(
+                error.kind(),
+                clap::error::ErrorKind::DisplayHelp
+                    | clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+            ) =>
+        {
+            error.print().context("failed to print command help")?;
+            Ok(None)
+        }
+        Err(error) => {
+            let rendered = error.render().to_string();
+            let message = rendered.strip_prefix("error: ").unwrap_or(&rendered);
+            Err(user_error(anyhow!(message.trim_end().to_owned())))
+        }
+    }
 }
 
 fn tool_command(tool: &Tool) -> Result<(Command, ToolArgumentMap)> {
@@ -790,6 +824,61 @@ mod tests {
         assert_eq!(run.json.json_args.as_deref(), Some("{}"));
         let ToolInvocation::Tool(tool_argv) = run.tool;
         assert_eq!(tool_argv, ["tool", "--x", "--help"].map(OsString::from));
+    }
+
+    #[test]
+    fn json_args_before_the_tool_name_conflict_with_other_inputs() {
+        let tool = Tool::new(
+            "test_tool".to_owned(),
+            json!({"type": "object", "properties": {"query": {"type": "string"}}}),
+        );
+        let (command, _) = tool_command(&tool).unwrap();
+        let parse = |args: &[&str], json_args: Option<&str>| {
+            let tool_argv: Vec<OsString> = std::iter::once("test_tool")
+                .chain(args.iter().copied())
+                .map(OsString::from)
+                .collect();
+            parse_tool_argv(command.clone(), &tool_argv, json_args.map(str::to_owned))
+        };
+        let json = r#"{"query":"x"}"#;
+
+        let matches = parse(&[], Some(json)).unwrap().unwrap();
+        assert_eq!(
+            JsonArgs::from_arg_matches(&matches)
+                .unwrap()
+                .json_args
+                .as_deref(),
+            Some(json)
+        );
+        for args in [
+            &["--query", "y"][..],
+            &["arguments.json"],
+            &["--args", json],
+        ] {
+            let error = parse(args, Some(json)).unwrap_err().to_string();
+            assert!(!error.starts_with("error:"), "{error}");
+            assert!(error.contains("--args"), "{error}");
+        }
+    }
+
+    #[test]
+    fn tool_parse_errors_are_returned_and_help_is_printed() {
+        let tool = Tool::new("test_tool".to_owned(), json!({"type": "object"}));
+        let (command, _) = tool_command(&tool).unwrap();
+        let argv = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
+        let error =
+            parse_tool_argv(command.clone(), &argv(&["test_tool", "--bogus"]), None).unwrap_err();
+        assert!(error.downcast_ref::<crate::error::UserError>().is_some());
+        let message = error.to_string();
+        assert!(
+            message.starts_with("unexpected argument '--bogus'"),
+            "{message}"
+        );
+        assert!(
+            parse_tool_argv(command, &argv(&["test_tool", "--help"]), None)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
