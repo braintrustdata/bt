@@ -1,7 +1,7 @@
 use std::io::{self, IsTerminal, Read};
 
 use anyhow::{bail, Context, Result};
-use braintrust_api_client::backend::mcp::McpSession;
+use braintrust_sdk_rust::api::backend::mcp::McpSession;
 use clap::Args;
 use serde_json::{json, Value};
 
