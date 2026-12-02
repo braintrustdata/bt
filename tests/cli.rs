@@ -348,6 +348,17 @@ fn top_level_help_shows_update_not_self() {
 }
 
 #[test]
+fn top_level_help_shows_mcp() {
+    bt_command()
+        .args(["--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "mcp           Discover and run tools exposed by the Braintrust MCP server",
+        ));
+}
+
+#[test]
 fn top_level_help_shows_profiles() {
     bt_command()
         .args(["--help"])
