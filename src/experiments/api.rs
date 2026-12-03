@@ -126,36 +126,21 @@ pub(super) async fn update_metadata(
 mod tests {
     use super::*;
     use crate::auth::LoginContext;
-    use actix_web::{web, App, HttpResponse, HttpServer};
+    use actix_web::{dev::ServerHandle, web, App, HttpResponse, HttpServer};
     use braintrust_sdk_rust::LoginState;
     use serde_json::json;
     use std::{collections::BTreeMap, net::TcpListener};
 
-    #[tokio::test]
-    async fn list_sends_metadata_filter_with_project_scope() {
+    fn mock_api(
+        configure: impl Fn(&mut web::ServiceConfig) + Send + Clone + 'static,
+    ) -> (ApiClient, ServerHandle) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock API");
         let api_url = format!("http://{}", listener.local_addr().expect("mock address"));
-        let server = HttpServer::new(|| {
-            App::new().route(
-                "/v1/experiment",
-                web::get().to(|query: web::Query<BTreeMap<String, String>>| async move {
-                    let metadata = query
-                        .get("metadata")
-                        .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok());
-                    if metadata != Some(json!({"config": {"label": "a & b", "enabled": true}}))
-                        || query.get("project_name").map(String::as_str) != Some("test-project")
-                        || query.get("org_name").map(String::as_str) != Some("test-org")
-                    {
-                        return HttpResponse::BadRequest().finish();
-                    }
-                    HttpResponse::Ok().json(json!({"objects": []}))
-                }),
-            )
-        })
-        .workers(1)
-        .listen(listener)
-        .expect("start mock API")
-        .run();
+        let server = HttpServer::new(move || App::new().configure(configure.clone()))
+            .workers(1)
+            .listen(listener)
+            .expect("start mock API")
+            .run();
         let handle = server.handle();
         tokio::spawn(server);
 
@@ -174,11 +159,74 @@ mod tests {
             profile: None,
         })
         .expect("build API client");
+        (client, handle)
+    }
+
+    #[tokio::test]
+    async fn list_sends_metadata_filter_with_project_scope() {
+        let (client, handle) = mock_api(|config| {
+            config.route(
+                "/v1/experiment",
+                web::get().to(|query: web::Query<BTreeMap<String, String>>| async move {
+                    let metadata = query
+                        .get("metadata")
+                        .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok());
+                    if metadata != Some(json!({"config": {"label": "a & b", "enabled": true}}))
+                        || query.get("project_name").map(String::as_str) != Some("test-project")
+                        || query.get("org_name").map(String::as_str) != Some("test-org")
+                    {
+                        return HttpResponse::BadRequest().finish();
+                    }
+                    HttpResponse::Ok().json(json!({"objects": []}))
+                }),
+            );
+        });
         let filter = r#"{"config":{"label":"a & b","enabled":true}}"#
             .parse()
             .expect("parse metadata filter");
         let response = list_experiments(&client, "test-project", Some(&filter)).await;
         handle.stop(false).await;
         assert!(response.expect("server accepted filter").is_empty());
+    }
+
+    #[tokio::test]
+    async fn update_patches_only_metadata_for_the_selected_experiment() {
+        const EXPERIMENT_ID: &str = "00000000-0000-4000-8000-000000000001";
+        let expected = json!({"config": {"enabled": true, "label": "test"}});
+        let request_metadata = expected.clone();
+        let (client, handle) = mock_api(move |config| {
+            let request_metadata = request_metadata.clone();
+            config.route(
+                "/v1/experiment/{id}",
+                web::patch().to(
+                    move |id: web::Path<String>, body: web::Json<serde_json::Value>| {
+                        let request_metadata = request_metadata.clone();
+                        async move {
+                            if id.as_str() != EXPERIMENT_ID
+                                || body.into_inner() != json!({"metadata": request_metadata})
+                            {
+                                return HttpResponse::BadRequest().finish();
+                            }
+                            HttpResponse::Ok().json(json!({
+                                "id": EXPERIMENT_ID,
+                                "project_id": "00000000-0000-4000-8000-000000000002",
+                                "name": "test-experiment",
+                                "public": false,
+                                "metadata": request_metadata,
+                            }))
+                        }
+                    },
+                ),
+            );
+        });
+
+        let metadata = expected.to_string().parse().expect("parse update metadata");
+        let response = update_metadata(&client, EXPERIMENT_ID, metadata).await;
+        handle.stop(false).await;
+        let experiment = response.expect("server accepted the metadata patch");
+        assert_eq!(experiment.id.to_string(), EXPERIMENT_ID);
+        assert_eq!(experiment.name, "test-experiment");
+        let metadata = experiment.metadata.flatten().expect("updated metadata");
+        assert_eq!(serde_json::to_value(metadata).unwrap(), expected);
     }
 }
