@@ -16,24 +16,11 @@ pub(super) async fn run(
     metadata: Option<&super::Metadata>,
 ) -> Result<()> {
     let project_name = &ctx.project.name;
-    let mut experiments = with_spinner(
+    let experiments = with_spinner(
         "Loading experiments...",
-        api::list_experiments(&ctx.client, project_name),
+        api::list_experiments(&ctx.client, project_name, metadata),
     )
     .await?;
-
-    if let Some(filter) = metadata {
-        experiments.retain(|experiment| {
-            filter.0.iter().all(|(key, expected)| {
-                experiment
-                    .metadata
-                    .as_ref()
-                    .and_then(Option::as_ref)
-                    .and_then(|metadata| metadata.additional_properties.get(key))
-                    == Some(expected)
-            })
-        });
-    }
 
     if json {
         println!("{}", serde_json::to_string(&experiments)?);

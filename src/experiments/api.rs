@@ -2,15 +2,25 @@ use crate::http::ApiClient;
 use anyhow::Result;
 pub use braintrust_sdk_rust::api::types::{Experiment, MetricSummary, ScoreSummary};
 
-pub async fn list_experiments(client: &ApiClient, project: &str) -> Result<Vec<Experiment>> {
+pub(super) async fn list_experiments(
+    client: &ApiClient,
+    project: &str,
+    metadata: Option<&super::Metadata>,
+) -> Result<Vec<Experiment>> {
+    let metadata = metadata
+        .map(|filter| serde_json::to_string(&filter.0))
+        .transpose()?;
     let response = client
         .run(|| {
-            client
+            let mut request = client
                 .generated()
                 .get_experiment_builder()
                 .org_name(client.org_name())
-                .project_name(project)
-                .send()
+                .project_name(project);
+            if let Some(metadata) = &metadata {
+                request = request.metadata(metadata);
+            }
+            request.send()
         })
         .await?;
     Ok(response.objects)
@@ -110,4 +120,65 @@ pub(super) async fn update_metadata(
                 .patch_experiment_id(id, Some(request.clone()))
         })
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::LoginContext;
+    use actix_web::{web, App, HttpResponse, HttpServer};
+    use braintrust_sdk_rust::LoginState;
+    use serde_json::json;
+    use std::{collections::BTreeMap, net::TcpListener};
+
+    #[tokio::test]
+    async fn list_sends_metadata_filter_with_project_scope() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock API");
+        let api_url = format!("http://{}", listener.local_addr().expect("mock address"));
+        let server = HttpServer::new(|| {
+            App::new().route(
+                "/v1/experiment",
+                web::get().to(|query: web::Query<BTreeMap<String, String>>| async move {
+                    let metadata = query
+                        .get("metadata")
+                        .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok());
+                    if metadata != Some(json!({"config": {"label": "a & b", "enabled": true}}))
+                        || query.get("project_name").map(String::as_str) != Some("test-project")
+                        || query.get("org_name").map(String::as_str) != Some("test-org")
+                    {
+                        return HttpResponse::BadRequest().finish();
+                    }
+                    HttpResponse::Ok().json(json!({"objects": []}))
+                }),
+            )
+        })
+        .workers(1)
+        .listen(listener)
+        .expect("start mock API")
+        .run();
+        let handle = server.handle();
+        tokio::spawn(server);
+
+        let login = LoginState::new();
+        login.set(
+            "test-key".into(),
+            "test-org-id".into(),
+            "test-org".into(),
+            api_url.clone(),
+            api_url.clone(),
+        );
+        let client = ApiClient::new(&LoginContext {
+            login,
+            app_url: api_url.clone(),
+            api_url,
+            profile: None,
+        })
+        .expect("build API client");
+        let filter = r#"{"config":{"label":"a & b","enabled":true}}"#
+            .parse()
+            .expect("parse metadata filter");
+        let response = list_experiments(&client, "test-project", Some(&filter)).await;
+        handle.stop(false).await;
+        assert!(response.expect("server accepted filter").is_empty());
+    }
 }

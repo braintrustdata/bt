@@ -51,7 +51,7 @@ enum ExperimentsCommands {
 
 #[derive(Debug, Clone, Default, Args)]
 struct ListArgs {
-    /// Filter by top-level metadata fields (JSON object)
+    /// Filter by metadata fields (JSON object, including nested keys)
     #[arg(long)]
     metadata: Option<Metadata>,
 }
@@ -156,7 +156,7 @@ pub(crate) async fn select_experiment_interactive(
 ) -> Result<Experiment> {
     let mut experiments = with_spinner(
         "Loading experiments...",
-        experiments_api::list_experiments(client, project),
+        experiments_api::list_experiments(client, project, None),
     )
     .await?;
 
