@@ -1,0 +1,52 @@
+use anyhow::{Context, Result};
+use braintrust_sdk_rust::api::types::{CreateAISecret, CreateAISecretMetadata};
+use clap::Args;
+use uuid::Uuid;
+
+use crate::{args::BaseArgs, auth::login};
+
+use super::{connect, print_outcome, settings::Settings};
+
+#[derive(Debug, Clone, Args)]
+pub(super) struct CreateArgs {
+    /// Provider name
+    name: String,
+    /// Provider type
+    #[arg(long)]
+    provider_type: String,
+    #[command(flatten)]
+    settings: Settings,
+}
+
+pub(super) async fn run(base: BaseArgs, project_id: Option<Uuid>, args: CreateArgs) -> Result<()> {
+    let (client, project) = connect(&base, project_id, login(&base).await?).await?;
+    let CreateArgs {
+        name,
+        provider_type,
+        settings,
+    } = args;
+    let (secret, metadata) = settings.read(true)?;
+
+    let secret = secret.context("missing provider secret")?;
+    let provider = if let Some(project) = project {
+        client
+            .create_project_ai_provider(project, &name, &provider_type, &secret, metadata.as_ref())
+            .await?
+            .into()
+    } else {
+        let mut request = CreateAISecret::new(name);
+        request.r#type = Some(Some(provider_type));
+        request.org_name = Some(Some(client.org_name().to_owned()));
+        request.secret = Some(Some(secret));
+        request.metadata = metadata.map(|fields| {
+            let mut metadata = CreateAISecretMetadata::default();
+            metadata.additional_properties = fields;
+            Some(metadata)
+        });
+        client
+            .run(|| client.generated().post_ai_secret(request.clone()))
+            .await?
+            .into()
+    };
+    print_outcome(&provider, base.json, "Created")
+}

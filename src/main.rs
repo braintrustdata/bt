@@ -1,3 +1,4 @@
+mod ai_providers;
 use anyhow::{Context, Result};
 use clap::{parser::ValueSource, ArgMatches, CommandFactory, FromArgMatches, Parser, Subcommand};
 use std::ffi::{OsStr, OsString};
@@ -176,6 +177,8 @@ enum Commands {
     Datasets(CLIArgs<datasets::DatasetsArgs>),
     /// Manage deployment environments
     Environments(CLIArgs<environments::EnvironmentsArgs>),
+    /// Manage organization and project AI providers
+    AiProviders(CLIArgs<ai_providers::ProviderArgs>),
     /// Manage prompts
     Prompts(CLIArgs<prompts::PromptsArgs>),
     /// Update bt in-place
@@ -226,6 +229,7 @@ impl Commands {
             Commands::Topics(cmd) => &cmd.base,
             Commands::Datasets(cmd) => &cmd.base,
             Commands::Environments(cmd) => &cmd.base,
+            Commands::AiProviders(cmd) => &cmd.base,
             Commands::Prompts(cmd) => &cmd.base,
             Commands::Update(cmd) => &cmd.base,
             Commands::SelfCommand(cmd) => &cmd.base,
@@ -260,6 +264,7 @@ impl Commands {
             Commands::Observability(cmd) => &mut cmd.base,
             Commands::Datasets(cmd) => &mut cmd.base,
             Commands::Environments(cmd) => &mut cmd.base,
+            Commands::AiProviders(cmd) => &mut cmd.base,
             Commands::Topics(cmd) => &mut cmd.base,
             Commands::Prompts(cmd) => &mut cmd.base,
             Commands::Update(cmd) => &mut cmd.base,
@@ -411,6 +416,7 @@ fn try_main() -> Result<()> {
             Commands::Observability(cmd) => observability::run(cmd.base, cmd.args).await?,
             Commands::Datasets(cmd) => datasets::run(cmd.base, cmd.args).await?,
             Commands::Environments(cmd) => environments::run(cmd.base, cmd.args).await?,
+            Commands::AiProviders(cmd) => ai_providers::run(cmd.base, cmd.args).await?,
             Commands::Topics(cmd) => topics::run(cmd.base, cmd.args).await?,
             Commands::Prompts(cmd) => prompts::run(cmd.base, cmd.args).await?,
             Commands::Update(cmd) => {
