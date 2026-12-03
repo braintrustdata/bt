@@ -92,3 +92,22 @@ pub async fn summarize_experiment(
         .await?;
     Ok(result)
 }
+
+pub(super) async fn update_metadata(
+    client: &ApiClient,
+    id: &str,
+    metadata: super::Metadata,
+) -> Result<Experiment> {
+    use braintrust_sdk_rust::api::types::{PatchExperiment, PatchExperimentMetadata};
+    let mut fields = PatchExperimentMetadata::default();
+    fields.additional_properties = metadata.0;
+    let mut request = PatchExperiment::default();
+    request.metadata = Some(Some(fields));
+    client
+        .run(|| {
+            client
+                .generated()
+                .patch_experiment_id(id, Some(request.clone()))
+        })
+        .await
+}
