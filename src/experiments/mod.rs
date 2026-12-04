@@ -37,7 +37,9 @@ pub struct ExperimentsArgs {
 #[derive(Debug, Clone, Subcommand)]
 enum ExperimentsCommands {
     /// List all experiments
-    List,
+    List(ListArgs),
+    /// Set an experiment's metadata
+    Update(UpdateArgs),
     /// View an experiment
     View(ViewArgs),
     /// Compare summary metrics for up to eight experiments
@@ -45,6 +47,33 @@ enum ExperimentsCommands {
     Compare(CompareArgs),
     /// Delete an experiment
     Delete(DeleteArgs),
+}
+
+#[derive(Debug, Clone, Default, Args)]
+struct ListArgs {
+    /// Filter by metadata fields (JSON object, including nested keys)
+    #[arg(long)]
+    metadata: Option<Metadata>,
+}
+
+#[derive(Debug, Clone, Args)]
+struct UpdateArgs {
+    /// Experiment name within the selected project
+    name: String,
+    /// Metadata to send as a JSON object
+    #[arg(long)]
+    metadata: Metadata,
+}
+
+#[derive(Debug, Clone)]
+struct Metadata(std::collections::BTreeMap<String, serde_json::Value>);
+
+impl std::str::FromStr for Metadata {
+    type Err = serde_json::Error;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        serde_json::from_str(value).map(Self)
+    }
 }
 
 #[derive(Debug, Clone, Args)]
@@ -127,7 +156,7 @@ pub(crate) async fn select_experiment_interactive(
 ) -> Result<Experiment> {
     let mut experiments = with_spinner(
         "Loading experiments...",
-        experiments_api::list_experiments(client, project),
+        experiments_api::list_experiments(client, project, None),
     )
     .await?;
 
@@ -148,7 +177,25 @@ pub async fn run(base: BaseArgs, args: ExperimentsArgs) -> Result<()> {
     let ctx = resolve_project_command_context_with_auth_mode(&base, read_only).await?;
 
     match args.command {
-        None | Some(ExperimentsCommands::List) => list::run(&ctx, base.json).await,
+        None => list::run(&ctx, base.json, None).await,
+        Some(ExperimentsCommands::List(args)) => {
+            list::run(&ctx, base.json, args.metadata.as_ref()).await
+        }
+        Some(ExperimentsCommands::Update(args)) => {
+            let experiment =
+                api::get_experiment_by_name(&ctx.client, &ctx.project.name, &args.name)
+                    .await?
+                    .with_context(|| format!("experiment '{}' not found", args.name))?;
+            let updated =
+                api::update_metadata(&ctx.client, &experiment.id.to_string(), args.metadata)
+                    .await?;
+            if base.json {
+                println!("{}", serde_json::to_string(&updated)?);
+            } else {
+                ui::print_with_pager(&format!("Updated metadata for {}\n", updated.name))?;
+            }
+            Ok(())
+        }
         Some(ExperimentsCommands::View(v)) => view::run(&ctx, v.name(), base.json, v.web).await,
         Some(ExperimentsCommands::Compare(c)) => {
             compare::run(&ctx, c, parsed_startup_url.as_ref(), base.json).await
@@ -160,7 +207,7 @@ pub async fn run(base: BaseArgs, args: ExperimentsArgs) -> Result<()> {
 fn experiments_command_is_read_only(command: Option<&ExperimentsCommands>) -> bool {
     matches!(
         command,
-        None | Some(ExperimentsCommands::List)
+        None | Some(ExperimentsCommands::List(_))
             | Some(ExperimentsCommands::View(_))
             | Some(ExperimentsCommands::Compare(_))
     )
@@ -313,7 +360,7 @@ mod tests {
     fn experiments_routes_list_and_view_to_read_only_auth() {
         assert!(experiments_command_is_read_only(None));
         assert!(experiments_command_is_read_only(Some(
-            &ExperimentsCommands::List
+            &ExperimentsCommands::List(ListArgs::default())
         )));
         assert!(experiments_command_is_read_only(Some(
             &ExperimentsCommands::View(ViewArgs {

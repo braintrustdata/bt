@@ -10,11 +10,15 @@ use crate::{
 
 use super::{api, ResolvedContext};
 
-pub async fn run(ctx: &ResolvedContext, json: bool) -> Result<()> {
+pub(super) async fn run(
+    ctx: &ResolvedContext,
+    json: bool,
+    metadata: Option<&super::Metadata>,
+) -> Result<()> {
     let project_name = &ctx.project.name;
     let experiments = with_spinner(
         "Loading experiments...",
-        api::list_experiments(&ctx.client, project_name),
+        api::list_experiments(&ctx.client, project_name, metadata),
     )
     .await?;
 
