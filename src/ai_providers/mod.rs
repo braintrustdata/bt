@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
 use uuid::Uuid;
 
@@ -24,12 +24,33 @@ pub struct ProviderArgs {
 
 #[derive(Debug, Clone, Args)]
 struct ScopeArgs {
-    /// Use this project UUID instead of the saved project
-    #[arg(long, global = true, conflicts_with = "project")]
-    project_id: Option<Uuid>,
     /// Use the current organization even when a project is saved
-    #[arg(long, global = true, conflicts_with_all = ["project", "project_id"])]
+    #[arg(long, global = true, conflicts_with = "project")]
     org_scope: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+struct ProviderSelector {
+    /// Provider name
+    #[arg(value_name = "NAME", required_unless_present_any = ["name_flag", "id"])]
+    name: Option<String>,
+    /// Provider name (alternative to the positional argument)
+    #[arg(long = "name", value_name = "NAME")]
+    name_flag: Option<String>,
+    /// Select a provider by UUID
+    #[arg(long, conflicts_with_all = ["name", "name_flag"])]
+    id: Option<Uuid>,
+}
+
+impl ProviderSelector {
+    fn target(&self) -> Result<api::ProviderTarget<'_>> {
+        if let Some(name) = self.name.as_deref().or(self.name_flag.as_deref()) {
+            return Ok(api::ProviderTarget::Name(name));
+        }
+        self.id
+            .map(api::ProviderTarget::Id)
+            .context("missing provider name or --id")
+    }
 }
 
 #[derive(Debug, Clone, Subcommand)]
@@ -38,9 +59,9 @@ enum Command {
     List,
     /// Create a provider
     Create(create::CreateArgs),
-    /// Update a provider by UUID
+    /// Update a provider
     Update(update::UpdateArgs),
-    /// Delete a provider by UUID
+    /// Delete a provider
     Delete(delete::DeleteArgs),
 }
 
@@ -59,12 +80,12 @@ async fn connect(
     login: LoginContext,
 ) -> Result<(ApiClient, Option<Uuid>)> {
     let client = ApiClient::new(&login)?;
-    let project = match (scope.org_scope, scope.project_id) {
-        (true, _) => None,
-        (false, Some(id)) => Some(id),
-        (false, None) => resolve_project_optional(base, &client, false)
+    let project = if scope.org_scope {
+        None
+    } else {
+        resolve_project_optional(base, &client, false)
             .await?
-            .map(|project| project.id),
+            .map(|project| project.id)
     };
     Ok((client, project))
 }
@@ -89,12 +110,7 @@ mod tests {
 
     #[test]
     fn update_requires_a_change_at_parse_time() {
-        let args = [
-            "bt",
-            "ai-providers",
-            "update",
-            "00000000-0000-4000-8000-000000000001",
-        ];
+        let args = ["bt", "ai-providers", "update", "test-provider"];
 
         let error = Cli::try_parse_from(args).expect_err("update requires a change");
         assert_eq!(error.kind(), ErrorKind::MissingRequiredArgument);

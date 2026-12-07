@@ -1,13 +1,12 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use braintrust_sdk_rust::api::types::{
     PatchAISecret, PatchAISecretMetadata, PatchEnvVarIdRequest, PatchEnvVarIdRequestMetadata,
 };
 use clap::{ArgGroup, Args};
-use uuid::Uuid;
 
 use crate::{args::BaseArgs, auth::login};
 
-use super::{api, connect, print_outcome, settings::Settings, ScopeArgs};
+use super::{api, connect, print_outcome, settings::Settings, ProviderSelector, ScopeArgs};
 
 #[derive(Debug, Clone, Args)]
 #[command(group(ArgGroup::new("change")
@@ -15,12 +14,8 @@ use super::{api, connect, print_outcome, settings::Settings, ScopeArgs};
     .multiple(true)
     .args(["provider_type", "metadata_file", "secret_stdin"])))]
 pub(super) struct UpdateArgs {
-    /// Provider UUID
-    #[arg(value_name = "ID", required_unless_present = "id_flag")]
-    id: Option<Uuid>,
-    /// Provider UUID (alternative to the positional argument)
-    #[arg(long = "id", value_name = "ID")]
-    id_flag: Option<Uuid>,
+    #[command(flatten)]
+    provider: ProviderSelector,
     /// New provider type
     #[arg(long)]
     provider_type: Option<String>,
@@ -30,17 +25,16 @@ pub(super) struct UpdateArgs {
 
 pub(super) async fn run(base: BaseArgs, scope: ScopeArgs, args: UpdateArgs) -> Result<()> {
     let UpdateArgs {
-        id,
-        id_flag,
+        provider,
         provider_type,
         settings,
     } = args;
-    let id = id.or(id_flag).context("missing provider id")?;
+    let target = provider.target()?;
     let (client, project) = connect(&base, scope, login(&base).await?).await?;
     let (secret, metadata) = settings.read(false)?;
 
-    let current = api::find(&client, project, id).await?;
-    let id = id.to_string();
+    let current = api::find(&client, project, target).await?;
+    let id = current.id.to_string();
     let provider = if project.is_some() {
         let mut request = PatchEnvVarIdRequest::new(current.name);
         request.secret_type = provider_type.map(Some);
