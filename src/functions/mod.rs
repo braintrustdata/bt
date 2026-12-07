@@ -343,6 +343,15 @@ pub(crate) struct PushArgs {
     )]
     pub requirements: Option<PathBuf>,
 
+    /// Target platform for Python dependency wheels (uv platform syntax, defaults to linux).
+    #[arg(
+        long,
+        env = "BRAINTRUST_FUNCTIONS_PUSH_PYTHON_PLATFORM",
+        value_name = "PLATFORM",
+        value_parser = clap::builder::NonEmptyStringValueParser::new()
+    )]
+    pub python_platform: Option<String>,
+
     /// Optional tsconfig path for JS runner and bundler.
     #[arg(long, env = "BRAINTRUST_FUNCTIONS_PUSH_TSCONFIG", value_name = "PATH")]
     pub tsconfig: Option<PathBuf>,
