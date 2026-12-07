@@ -373,6 +373,17 @@ pub(crate) struct PushArgs {
 }
 
 impl PushArgs {
+    fn resolved_python_platform(&self) -> std::borrow::Cow<'_, str> {
+        if let Some(platform) = self.python_platform.as_deref() {
+            return platform.into();
+        }
+        // Preserve the internal override for callers using the old build setting.
+        match std::env::var("BRAINTRUST_INTERNAL_PY_BUNDLE_PLATFORM_OVERRIDE") {
+            Ok(platform) => platform.into(),
+            Err(_) => "linux".into(),
+        }
+    }
+
     pub fn resolved_files(&self) -> Vec<PathBuf> {
         let mut all = self.files.clone();
         all.extend(self.file_flag.iter().cloned());
@@ -912,6 +923,69 @@ mod tests {
             panic!("expected push command");
         };
         assert_eq!(push.requirements, Some(PathBuf::from("requirements.txt")));
+    }
+
+    #[test]
+    fn push_resolves_python_platform() -> anyhow::Result<()> {
+        const EXPECTED: &str = "BT_TEST_EXPECTED_PYTHON_PLATFORM";
+        const PLATFORM_ENV: &str = "BRAINTRUST_FUNCTIONS_PUSH_PYTHON_PLATFORM";
+        const INTERNAL_ENV: &str = "BRAINTRUST_INTERNAL_PY_BUNDLE_PLATFORM_OVERRIDE";
+        if let Ok(expected) = std::env::var(EXPECTED) {
+            let mut argv = vec!["functions", "push"];
+            let platform_flag = std::env::var("BT_TEST_PYTHON_PLATFORM_FLAG").ok();
+            if let Some(platform) = platform_flag.as_deref() {
+                argv.extend(["--python-platform", platform]);
+            }
+            let FunctionsCommands::Push(push) = parse(&argv)?.command.expect("subcommand") else {
+                panic!("expected push command");
+            };
+            assert_eq!(push.resolved_python_platform(), expected);
+            return Ok(());
+        }
+
+        // Clap reads the environment during parsing. Give each case a clean
+        // child environment without changing variables in the test process.
+        for (flag, public_env, internal_env, expected) in [
+            (None, None, None, "linux"),
+            (
+                None,
+                None,
+                Some("x86_64-manylinux_2_28"),
+                "x86_64-manylinux_2_28",
+            ),
+            (
+                None,
+                Some("aarch64-manylinux_2_28"),
+                Some("linux"),
+                "aarch64-manylinux_2_28",
+            ),
+            (
+                Some("aarch64-manylinux_2_28"),
+                Some("linux"),
+                Some("linux"),
+                "aarch64-manylinux_2_28",
+            ),
+        ] {
+            let mut command = std::process::Command::new(std::env::current_exe()?);
+            command.args(["--exact", "functions::tests::push_resolves_python_platform"]);
+            for (name, value) in [
+                ("BT_TEST_PYTHON_PLATFORM_FLAG", flag),
+                (PLATFORM_ENV, public_env),
+                (INTERNAL_ENV, internal_env),
+            ] {
+                command.env_remove(name);
+                if let Some(value) = value {
+                    command.env(name, value);
+                }
+            }
+            let output = command.env(EXPECTED, expected).output()?;
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}"
+            );
+        }
+        Ok(())
     }
 
     #[test]

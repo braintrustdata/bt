@@ -1777,11 +1777,7 @@ fn build_python_bundle_archive(
     std::fs::create_dir_all(&pkg_dir)
         .with_context(|| format!("failed to create {}", pkg_dir.display()))?;
 
-    // Preserve the internal override for callers that have not switched to the public option.
-    let platform = args.python_platform.clone().unwrap_or_else(|| {
-        std::env::var("BRAINTRUST_INTERNAL_PY_BUNDLE_PLATFORM_OVERRIDE")
-            .unwrap_or_else(|_| "linux".to_string())
-    });
+    let platform = args.resolved_python_platform();
     install_python_dependencies(
         &pkg_dir,
         requirements_path,
