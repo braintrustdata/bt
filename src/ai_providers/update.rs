@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::{args::BaseArgs, auth::login};
 
-use super::{api, connect, print_outcome, settings::Settings};
+use super::{api, connect, print_outcome, settings::Settings, ScopeArgs};
 
 #[derive(Debug, Clone, Args)]
 #[command(group(ArgGroup::new("change")
@@ -28,7 +28,7 @@ pub(super) struct UpdateArgs {
     settings: Settings,
 }
 
-pub(super) async fn run(base: BaseArgs, project_id: Option<Uuid>, args: UpdateArgs) -> Result<()> {
+pub(super) async fn run(base: BaseArgs, scope: ScopeArgs, args: UpdateArgs) -> Result<()> {
     let UpdateArgs {
         id,
         id_flag,
@@ -36,7 +36,7 @@ pub(super) async fn run(base: BaseArgs, project_id: Option<Uuid>, args: UpdateAr
         settings,
     } = args;
     let id = id.or(id_flag).context("missing provider id")?;
-    let (client, project) = connect(&base, project_id, login(&base).await?).await?;
+    let (client, project) = connect(&base, scope, login(&base).await?).await?;
     let (secret, metadata) = settings.read(false)?;
 
     let current = api::find(&client, project, id).await?;

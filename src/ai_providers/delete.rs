@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 use crate::{args::BaseArgs, auth::login, ui};
 
-use super::{api, connect, print_outcome};
+use super::{api, connect, print_outcome, ScopeArgs};
 
 #[derive(Debug, Clone, Args)]
 pub(super) struct DeleteArgs {
@@ -19,10 +19,10 @@ pub(super) struct DeleteArgs {
     force: bool,
 }
 
-pub(super) async fn run(base: BaseArgs, project_id: Option<Uuid>, args: DeleteArgs) -> Result<()> {
+pub(super) async fn run(base: BaseArgs, scope: ScopeArgs, args: DeleteArgs) -> Result<()> {
     let DeleteArgs { id, id_flag, force } = args;
     let id = id.or(id_flag).context("missing provider id")?;
-    let (client, project) = connect(&base, project_id, login(&base).await?).await?;
+    let (client, project) = connect(&base, scope, login(&base).await?).await?;
     let current = api::find(&client, project, id).await?;
     if !force {
         if !ui::is_interactive() {

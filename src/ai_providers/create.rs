@@ -4,11 +4,10 @@ use braintrust_sdk_rust::api::types::{
     PostEnvVarRequestObjectType, PostEnvVarRequestSecretCategory,
 };
 use clap::Args;
-use uuid::Uuid;
 
 use crate::{args::BaseArgs, auth::login};
 
-use super::{connect, print_outcome, settings::Settings};
+use super::{connect, print_outcome, settings::Settings, ScopeArgs};
 
 #[derive(Debug, Clone, Args)]
 pub(super) struct CreateArgs {
@@ -25,7 +24,7 @@ pub(super) struct CreateArgs {
     settings: Settings,
 }
 
-pub(super) async fn run(base: BaseArgs, project_id: Option<Uuid>, args: CreateArgs) -> Result<()> {
+pub(super) async fn run(base: BaseArgs, scope: ScopeArgs, args: CreateArgs) -> Result<()> {
     let CreateArgs {
         name,
         name_flag,
@@ -33,7 +32,7 @@ pub(super) async fn run(base: BaseArgs, project_id: Option<Uuid>, args: CreateAr
         settings,
     } = args;
     let name = name.or(name_flag).context("missing provider name")?;
-    let (client, project) = connect(&base, project_id, login(&base).await?).await?;
+    let (client, project) = connect(&base, scope, login(&base).await?).await?;
     let (secret, metadata) = settings.read(true)?;
 
     let secret = secret.context("missing provider secret")?;

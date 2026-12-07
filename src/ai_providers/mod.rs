@@ -1,8 +1,11 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::{Args, Subcommand};
 use uuid::Uuid;
 
-use crate::{args::BaseArgs, auth::LoginContext, http::ApiClient, ui};
+use crate::{
+    args::BaseArgs, auth::LoginContext, http::ApiClient, project_context::resolve_project_optional,
+    ui,
+};
 
 mod api;
 mod create;
@@ -13,11 +16,20 @@ mod update;
 
 #[derive(Debug, Clone, Args)]
 pub struct ProviderArgs {
-    /// Scope to this project UUID. Without a project, use the current organization.
-    #[arg(long, global = true, conflicts_with = "project")]
-    project_id: Option<Uuid>,
+    #[command(flatten)]
+    scope: ScopeArgs,
     #[command(subcommand)]
     command: Option<Command>,
+}
+
+#[derive(Debug, Clone, Args)]
+struct ScopeArgs {
+    /// Use this project UUID instead of the saved project
+    #[arg(long, global = true, conflicts_with = "project")]
+    project_id: Option<Uuid>,
+    /// Use the current organization even when a project is saved
+    #[arg(long, global = true, conflicts_with_all = ["project", "project_id"])]
+    org_scope: bool,
 }
 
 #[derive(Debug, Clone, Subcommand)]
@@ -34,28 +46,25 @@ enum Command {
 
 pub async fn run(base: BaseArgs, args: ProviderArgs) -> Result<()> {
     match args.command {
-        None | Some(Command::List) => list::run(base, args.project_id).await,
-        Some(Command::Create(command)) => create::run(base, args.project_id, command).await,
-        Some(Command::Update(command)) => update::run(base, args.project_id, command).await,
-        Some(Command::Delete(command)) => delete::run(base, args.project_id, command).await,
+        None | Some(Command::List) => list::run(base, args.scope).await,
+        Some(Command::Create(command)) => create::run(base, args.scope, command).await,
+        Some(Command::Update(command)) => update::run(base, args.scope, command).await,
+        Some(Command::Delete(command)) => delete::run(base, args.scope, command).await,
     }
 }
 
 async fn connect(
     base: &BaseArgs,
-    project_id: Option<Uuid>,
+    scope: ScopeArgs,
     login: LoginContext,
 ) -> Result<(ApiClient, Option<Uuid>)> {
     let client = ApiClient::new(&login)?;
-    let project = match (project_id, base.project.as_deref()) {
-        (Some(id), _) => Some(id),
-        (None, Some(name)) => Some(
-            crate::projects::api::get_project_by_name(&client, name)
-                .await?
-                .with_context(|| format!("project '{name}' not found"))?
-                .id,
-        ),
-        (None, None) => None,
+    let project = match (scope.org_scope, scope.project_id) {
+        (true, _) => None,
+        (false, Some(id)) => Some(id),
+        (false, None) => resolve_project_optional(base, &client, false)
+            .await?
+            .map(|project| project.id),
     };
     Ok((client, project))
 }

@@ -1,12 +1,11 @@
 use anyhow::Result;
-use uuid::Uuid;
 
 use crate::{args::BaseArgs, auth::login_read_only, ui};
 
-use super::{api, connect};
+use super::{api, connect, ScopeArgs};
 
-pub(super) async fn run(base: BaseArgs, project_id: Option<Uuid>) -> Result<()> {
-    let (client, project) = connect(&base, project_id, login_read_only(&base).await?).await?;
+pub(super) async fn run(base: BaseArgs, scope: ScopeArgs) -> Result<()> {
+    let (client, project) = connect(&base, scope, login_read_only(&base).await?).await?;
     let rows = api::list(&client, project).await?;
     if base.json {
         println!("{}", serde_json::to_string(&rows)?);
