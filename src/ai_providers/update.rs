@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use braintrust_sdk_rust::api::types::{
     PatchAISecret, PatchAISecretMetadata, PatchEnvVarIdRequest, PatchEnvVarIdRequestMetadata,
 };
@@ -16,7 +16,11 @@ use super::{api, connect, print_outcome, settings::Settings};
     .args(["provider_type", "metadata_file", "secret_stdin"])))]
 pub(super) struct UpdateArgs {
     /// Provider UUID
-    id: Uuid,
+    #[arg(value_name = "ID", required_unless_present = "id_flag")]
+    id: Option<Uuid>,
+    /// Provider UUID (alternative to the positional argument)
+    #[arg(long = "id", value_name = "ID")]
+    id_flag: Option<Uuid>,
     /// New provider type
     #[arg(long)]
     provider_type: Option<String>,
@@ -25,12 +29,14 @@ pub(super) struct UpdateArgs {
 }
 
 pub(super) async fn run(base: BaseArgs, project_id: Option<Uuid>, args: UpdateArgs) -> Result<()> {
-    let (client, project) = connect(&base, project_id, login(&base).await?).await?;
     let UpdateArgs {
         id,
+        id_flag,
         provider_type,
         settings,
     } = args;
+    let id = id.or(id_flag).context("missing provider id")?;
+    let (client, project) = connect(&base, project_id, login(&base).await?).await?;
     let (secret, metadata) = settings.read(false)?;
 
     let current = api::find(&client, project, id).await?;

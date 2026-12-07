@@ -13,7 +13,11 @@ use super::{connect, print_outcome, settings::Settings};
 #[derive(Debug, Clone, Args)]
 pub(super) struct CreateArgs {
     /// Provider name
-    name: String,
+    #[arg(value_name = "NAME", required_unless_present = "name_flag")]
+    name: Option<String>,
+    /// Provider name (alternative to the positional argument)
+    #[arg(long = "name", value_name = "NAME")]
+    name_flag: Option<String>,
     /// Provider type
     #[arg(long)]
     provider_type: String,
@@ -22,12 +26,14 @@ pub(super) struct CreateArgs {
 }
 
 pub(super) async fn run(base: BaseArgs, project_id: Option<Uuid>, args: CreateArgs) -> Result<()> {
-    let (client, project) = connect(&base, project_id, login(&base).await?).await?;
     let CreateArgs {
         name,
+        name_flag,
         provider_type,
         settings,
     } = args;
+    let name = name.or(name_flag).context("missing provider name")?;
+    let (client, project) = connect(&base, project_id, login(&base).await?).await?;
     let (secret, metadata) = settings.read(true)?;
 
     let secret = secret.context("missing provider secret")?;

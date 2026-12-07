@@ -86,6 +86,7 @@ Projects & resources
   scorers       Manage scorers
   experiments   Manage experiments
   environments  Manage deployment environments
+  ai-providers  Manage AI providers
 
 Data & evaluation
   datasets      Manage datasets

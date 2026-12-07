@@ -17,7 +17,7 @@ pub struct ProviderArgs {
     #[arg(long, global = true, conflicts_with = "project")]
     project_id: Option<Uuid>,
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Debug, Clone, Subcommand)]
@@ -34,10 +34,10 @@ enum Command {
 
 pub async fn run(base: BaseArgs, args: ProviderArgs) -> Result<()> {
     match args.command {
-        Command::List => list::run(base, args.project_id).await,
-        Command::Create(command) => create::run(base, args.project_id, command).await,
-        Command::Update(command) => update::run(base, args.project_id, command).await,
-        Command::Delete(command) => delete::run(base, args.project_id, command).await,
+        None | Some(Command::List) => list::run(base, args.project_id).await,
+        Some(Command::Create(command)) => create::run(base, args.project_id, command).await,
+        Some(Command::Update(command)) => update::run(base, args.project_id, command).await,
+        Some(Command::Delete(command)) => delete::run(base, args.project_id, command).await,
     }
 }
 
