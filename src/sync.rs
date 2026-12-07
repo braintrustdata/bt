@@ -200,6 +200,10 @@ struct StatusArgs {
     #[arg(long)]
     filter: Option<String>,
 
+    /// Relative time window used by the pull (defaults to 3d for project logs).
+    #[arg(long, env = "BRAINTRUST_SYNC_WINDOW")]
+    window: Option<String>,
+
     /// Trace limit for this spec.
     #[arg(long)]
     traces: Option<usize>,
@@ -2139,7 +2143,20 @@ fn push_destination_url(
 
 fn run_status(json_output: bool, args: StatusArgs) -> Result<()> {
     let object = parse_object_ref(&args.object_ref)?;
-    let (scope, limit) = resolve_status_scope_and_limit(args.traces, args.spans)?;
+    let (scope, limit, window) = match args.direction {
+        DirectionArg::Pull => {
+            let (scope, limit) = resolve_pull_scope_and_limit(args.traces, args.spans)?;
+            (
+                scope,
+                Some(limit),
+                resolve_pull_window(object.object_type, args.window),
+            )
+        }
+        DirectionArg::Push => {
+            let (scope, limit) = resolve_push_scope_and_limit(args.traces, args.spans)?;
+            (scope, limit, None)
+        }
+    };
     let input_path = match args.direction {
         DirectionArg::Pull => {
             if args.input.is_some() {
@@ -2164,7 +2181,7 @@ fn run_status(json_output: bool, args: StatusArgs) -> Result<()> {
         direction: args.direction.as_str().to_string(),
         scope: scope.as_str().to_string(),
         filter: trim_optional(args.filter.clone()),
-        window: None,
+        window,
         limit,
         page_size: args.page_size,
         include_vectors: matches!(args.direction, DirectionArg::Pull) && args.include_vectors,
@@ -2983,18 +3000,6 @@ fn resolve_pull_scope_and_limit(
 }
 
 fn resolve_push_scope_and_limit(
-    traces: Option<usize>,
-    spans: Option<usize>,
-) -> Result<(ScopeArg, Option<usize>)> {
-    match (traces, spans) {
-        (Some(_), Some(_)) => bail!("--traces and --spans are mutually exclusive"),
-        (Some(limit), None) => Ok((ScopeArg::Traces, Some(nonzero(limit, "--traces")?))),
-        (None, Some(limit)) => Ok((ScopeArg::Spans, Some(nonzero(limit, "--spans")?))),
-        (None, None) => Ok((ScopeArg::All, None)),
-    }
-}
-
-fn resolve_status_scope_and_limit(
     traces: Option<usize>,
     spans: Option<usize>,
 ) -> Result<(ScopeArg, Option<usize>)> {
@@ -5069,6 +5074,51 @@ mod tests {
             .concat(),
         );
         assert_eq!(encoded, Some(expected));
+        Ok(())
+    }
+
+    #[test]
+    fn status_finds_saved_project_log_pulls() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let object = parse_object_ref("project_logs:test-project")?;
+        for (window, limit, status_window, status_limit) in [
+            ("3d", 100, None, None),
+            ("1h", 4, Some("1h".into()), Some(4)),
+        ] {
+            let spec = SyncSpec {
+                schema_version: STATE_SCHEMA_VERSION,
+                object_ref: "project_logs:test-project".into(),
+                object_type: ObjectType::ProjectLogs,
+                object_name: "test-project".into(),
+                direction: "pull".into(),
+                scope: "traces".into(),
+                filter: None,
+                window: Some(window.into()),
+                limit: Some(limit),
+                page_size: DEFAULT_PAGE_SIZE,
+                include_vectors: false,
+                input_path: None,
+            };
+            let dir = spec_dir(root.path(), &object, &spec_hash(&spec)?);
+            fs::create_dir_all(&dir)?;
+            write_json_atomic(&dir.join("spec.json"), &spec)?;
+
+            run_status(
+                true,
+                StatusArgs {
+                    object_ref: spec.object_ref,
+                    direction: DirectionArg::Pull,
+                    filter: None,
+                    window: status_window,
+                    traces: status_limit,
+                    spans: None,
+                    page_size: DEFAULT_PAGE_SIZE,
+                    root: root.path().into(),
+                    input: None,
+                    include_vectors: false,
+                },
+            )?;
+        }
         Ok(())
     }
 
