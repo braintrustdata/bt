@@ -1,5 +1,7 @@
 use anyhow::{bail, Context, Result};
-use braintrust_sdk_rust::api::types::{AISecret, EnvVar, EnvVarObjectType, EnvVarSecretCategory};
+use braintrust_sdk_rust::api::types::{
+    AISecret, EnvVar, EnvVarObjectType, EnvVarSecretCategory, EnvVarSecretCategoryEnvVar,
+};
 use serde::Serialize;
 
 use crate::http::ApiClient;
@@ -39,16 +41,15 @@ pub(super) async fn list(client: &ApiClient, project: Option<uuid::Uuid>) -> Res
             .run(|| {
                 client
                     .generated()
-                    .get_env_var_builder()
-                    .object_type(EnvVarObjectType::Project)
-                    .object_id(&project)
+                    .get_env_var_builder(EnvVarObjectType::Project, &project)
+                    .secret_category(EnvVarSecretCategory::AiProvider)
                     .send()
             })
             .await?;
         return Ok(response
             .objects
             .into_iter()
-            .filter(|row| row.secret_category == Some(EnvVarSecretCategory::AiProvider))
+            .filter(|row| row.secret_category == Some(EnvVarSecretCategoryEnvVar::AiProvider))
             .map(Provider::from)
             .collect());
     }

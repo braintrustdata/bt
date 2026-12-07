@@ -2923,8 +2923,10 @@ async fn functions_pull_selector_with_unsupported_only_rows_still_succeeds() {
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("skipping 'legacy-code' because it is not a prompt"),
-        "expected warning about non-prompt function on stderr, got:\n{stderr}"
+        stderr.contains(
+            "skipping 'legacy-code' because it is neither a prompt nor an inline code scorer"
+        ),
+        "expected warning about an unsupported function on stderr, got:\n{stderr}"
     );
 }
 

@@ -233,7 +233,7 @@ enum FunctionsCommands {
     Invoke(FunctionsInvokeArgs),
     /// Push local function definitions
     Push(PushArgs),
-    /// Pull remote function definitions
+    /// Pull remote prompts and inline code scorers
     Pull(PullArgs),
 }
 
@@ -399,7 +399,7 @@ pub(crate) struct PullArgs {
     )]
     pub output_dir: PathBuf,
 
-    /// Output language.
+    /// Output language for prompt definitions. Inline scorers keep their source language.
     #[arg(
         long = "language",
         env = "BRAINTRUST_FUNCTIONS_PULL_LANGUAGE",

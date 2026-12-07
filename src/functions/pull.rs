@@ -199,9 +199,12 @@ pub async fn run(base: BaseArgs, args: PullArgs) -> Result<()> {
     let winners = select_winner_rows(narrowed_rows, &mut summary);
 
     let mut materializable = Vec::new();
+    let mut code_scorers = Vec::new();
     for row in winners.iter().cloned() {
         if is_prompt_row(&row) {
             materializable.push(row);
+        } else if scorer_source(&row).is_some() {
+            code_scorers.push(row);
         } else {
             summary.unsupported_records_skipped += 1;
             if base.verbose {
@@ -220,7 +223,7 @@ pub async fn run(base: BaseArgs, args: PullArgs) -> Result<()> {
                     );
                 } else {
                     eprintln!(
-                        "{} skipping '{}' because it is not a prompt",
+                        "{} skipping '{}' because it is neither a prompt nor an inline code scorer",
                         style("warning:").yellow(),
                         row.slug
                     );
@@ -344,7 +347,12 @@ pub async fn run(base: BaseArgs, args: PullArgs) -> Result<()> {
             .push(row);
     }
 
-    summary.projects_total = grouped_by_project.len();
+    summary.projects_total = grouped_by_project
+        .keys()
+        .map(|(id, _)| id.clone())
+        .chain(code_scorers.iter().map(|row| row.project_id.to_string()))
+        .collect::<BTreeSet<_>>()
+        .len();
 
     let file_names = build_project_file_names(&grouped_by_project, ext);
 
@@ -358,12 +366,36 @@ pub async fn run(base: BaseArgs, args: PullArgs) -> Result<()> {
             &canonical_output_dir,
             &repo,
             args.force,
-            args.language,
-            &project_id,
-            &project_name,
             &file_name,
-            &rows,
+            rows.len(),
+            |path| render_project_file(args.language, &project_id, &project_name, path, &rows),
         );
+    }
+
+    let mut used_names: BTreeSet<_> = file_names
+        .values()
+        .map(|name| name.to_ascii_lowercase())
+        .collect();
+    for row in &code_scorers {
+        if let Some((source, extension)) = scorer_source(row) {
+            let mut stem = format!("scorer-{}-{}", sanitize_filename(&row.slug), row.id);
+            let file_name = loop {
+                let candidate = format!("{stem}.{extension}");
+                if used_names.insert(candidate.to_ascii_lowercase()) {
+                    break candidate;
+                }
+                stem.push_str("-source");
+            };
+            write_pull_file(
+                &mut summary,
+                &canonical_output_dir,
+                &repo,
+                args.force,
+                &file_name,
+                1,
+                |_| Ok(source.to_owned()),
+            );
+        }
     }
 
     if summary.status != CommandStatus::Failed
@@ -523,6 +555,26 @@ fn select_winner_rows(
     winners.into_values().collect()
 }
 
+fn scorer_source(row: &PullFunctionRow) -> Option<(&str, &str)> {
+    use braintrust_sdk_rust::api::types::{DataBlockData, FunctionData};
+
+    if row.function_type.as_ref()?.as_ref()?.as_str() != "scorer" {
+        return None;
+    }
+    let FunctionData::Code(block) = &row.function_data else {
+        return None;
+    };
+    let DataBlockData::CodeBlockInline(inline) = &block.data else {
+        return None;
+    };
+    let extension = match inline.runtime_context.runtime.as_str() {
+        "python" => "py",
+        "node" | "browser" | "quickjs" => "ts",
+        _ => return None,
+    };
+    Some((&inline.code, extension))
+}
+
 fn is_prompt_row(row: &PullFunctionRow) -> bool {
     matches!(
         row.function_data,
@@ -582,11 +634,9 @@ fn write_pull_file(
     canonical_output_dir: &Path,
     repo: &Option<GitRepo>,
     force: bool,
-    language: FunctionsLanguage,
-    project_id: &str,
-    project_name: &str,
     file_name: &str,
-    rows: &[PullFunctionRow],
+    functions: usize,
+    render: impl FnOnce(&str) -> Result<String>,
 ) {
     let target = canonical_output_dir.join(file_name);
     let display_target = display_output_path(&target);
@@ -624,23 +674,22 @@ fn write_pull_file(
         return;
     }
 
-    let rendered =
-        match render_project_file(language, project_id, project_name, &display_target, rows) {
-            Ok(rendered) => rendered,
-            Err(err) => {
-                record_pull_file_failure(
-                    summary,
-                    target.display().to_string(),
-                    HardFailureReason::ResponseInvalid,
-                    err.to_string(),
-                );
-                return;
-            }
-        };
+    let rendered = match render(&display_target) {
+        Ok(rendered) => rendered,
+        Err(err) => {
+            record_pull_file_failure(
+                summary,
+                target.display().to_string(),
+                HardFailureReason::ResponseInvalid,
+                err.to_string(),
+            );
+            return;
+        }
+    };
     match write_text_atomic(&target, &rendered) {
         Ok(()) => {
             summary.files_written += 1;
-            summary.functions_materialized += rows.len();
+            summary.functions_materialized += functions;
             summary.files.push(PullFileReport {
                 output_file: target.display().to_string(),
                 status: FileStatus::Success,
@@ -1534,6 +1583,31 @@ mod tests {
             object.insert("function_data".into(), json!({"type":"prompt"}));
         }
         serde_json::from_value(row).expect("valid generated function")
+    }
+
+    #[test]
+    fn exports_inline_scorers_in_their_native_language() {
+        for (runtime, extension, code) in [
+            ("node", "ts", "export const score = () => 1;"),
+            ("python", "py", "def score(): return 1"),
+        ] {
+            let row = test_function_row(json!({
+                "id": "00000000-0000-4000-8000-000000000001",
+                "project_id": "00000000-0000-4000-8000-000000000002",
+                "name": "Test scorer",
+                "slug": "test-scorer",
+                "function_type": "scorer",
+                "function_data": {
+                    "type": "code",
+                    "data": {
+                        "type": "inline",
+                        "code": code,
+                        "runtime_context": {"runtime": runtime, "version": "test"}
+                    }
+                }
+            }));
+            assert_eq!(scorer_source(&row), Some((code, extension)));
+        }
     }
 
     #[test]

@@ -1,5 +1,8 @@
 use anyhow::{Context, Result};
-use braintrust_sdk_rust::api::types::{CreateAISecret, CreateAISecretMetadata};
+use braintrust_sdk_rust::api::types::{
+    CreateAISecret, CreateAISecretMetadata, PostEnvVarRequest, PostEnvVarRequestMetadata,
+    PostEnvVarRequestObjectType, PostEnvVarRequestSecretCategory,
+};
 use clap::Args;
 use uuid::Uuid;
 
@@ -29,8 +32,17 @@ pub(super) async fn run(base: BaseArgs, project_id: Option<Uuid>, args: CreateAr
 
     let secret = secret.context("missing provider secret")?;
     let provider = if let Some(project) = project {
+        let mut request =
+            PostEnvVarRequest::new(name, project, PostEnvVarRequestObjectType::Project, secret);
+        request.secret_category = Some(PostEnvVarRequestSecretCategory::AiProvider);
+        request.secret_type = Some(Some(provider_type));
+        request.metadata = metadata.map(|fields| {
+            let mut metadata = PostEnvVarRequestMetadata::default();
+            metadata.additional_properties = fields;
+            Some(metadata)
+        });
         client
-            .create_project_ai_provider(project, &name, &provider_type, &secret, metadata.as_ref())
+            .run(|| client.generated().post_env_var(request.clone()))
             .await?
             .into()
     } else {
