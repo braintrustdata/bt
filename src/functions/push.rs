@@ -885,7 +885,7 @@ async fn push_file(
                     &bundle.sources,
                     &bundle.archive_root,
                     requirements_path,
-                    args.runner.as_deref(),
+                    args,
                     baseline_dep_versions,
                     &runtime_context.version,
                 )
@@ -1761,13 +1761,14 @@ fn build_python_bundle_archive(
     sources: &[PathBuf],
     archive_root: &Path,
     requirements_path: Option<&Path>,
-    runner: Option<&str>,
+    args: &PushArgs,
     baseline_dep_versions: &[String],
     python_version: &str,
 ) -> Result<Vec<u8>> {
-    let Some(python) =
-        python_runner::resolve_python_interpreter(runner, PYTHON_INTERPRETER_ENV_OVERRIDES)
-    else {
+    let Some(python) = python_runner::resolve_python_interpreter(
+        args.runner.as_deref(),
+        PYTHON_INTERPRETER_ENV_OVERRIDES,
+    ) else {
         bail!("No Python interpreter found. Install python or pass --runner.")
     };
 
@@ -1776,12 +1777,14 @@ fn build_python_bundle_archive(
     std::fs::create_dir_all(&pkg_dir)
         .with_context(|| format!("failed to create {}", pkg_dir.display()))?;
 
+    let platform = args.resolved_python_platform();
     install_python_dependencies(
         &pkg_dir,
         requirements_path,
         &python,
         baseline_dep_versions,
         python_version,
+        &platform,
     )?;
     ensure_python_package_staged(&pkg_dir, &python, "braintrust")
         .context("failed to stage required Python package 'braintrust'")?;
@@ -1941,9 +1944,8 @@ fn baseline_uv_install_args(
     python: &Path,
     baseline_dep_versions: &[String],
     python_version: &str,
+    platform: &str,
 ) -> Vec<OsString> {
-    let platform = std::env::var("BRAINTRUST_INTERNAL_PY_BUNDLE_PLATFORM_OVERRIDE")
-        .unwrap_or_else(|_| "linux".to_string());
     let version = std::env::var("BRAINTRUST_INTERNAL_PY_BUNDLE_VERSION_OVERRIDE")
         .unwrap_or_else(|_| python_version.to_string());
     let mut args = vec![
@@ -1954,7 +1956,7 @@ fn baseline_uv_install_args(
         OsString::from("--target"),
         pkg_dir.as_os_str().to_os_string(),
         OsString::from("--python-platform"),
-        OsString::from(&platform),
+        OsString::from(platform),
         OsString::from("--python-version"),
         OsString::from(&version),
     ];
@@ -1971,9 +1973,8 @@ fn requirements_uv_install_args(
     requirements: &Path,
     python: &Path,
     python_version: &str,
+    platform: &str,
 ) -> Vec<OsString> {
-    let platform = std::env::var("BRAINTRUST_INTERNAL_PY_BUNDLE_PLATFORM_OVERRIDE")
-        .unwrap_or_else(|_| "linux".to_string());
     let version = std::env::var("BRAINTRUST_INTERNAL_PY_BUNDLE_VERSION_OVERRIDE")
         .unwrap_or_else(|_| python_version.to_string());
     vec![
@@ -1984,7 +1985,7 @@ fn requirements_uv_install_args(
         OsString::from("--target"),
         pkg_dir.as_os_str().to_os_string(),
         OsString::from("--python-platform"),
-        OsString::from(&platform),
+        OsString::from(platform),
         OsString::from("--python-version"),
         OsString::from(&version),
         OsString::from("-r"),
@@ -1998,13 +1999,19 @@ fn install_python_dependencies(
     python: &Path,
     baseline_dep_versions: &[String],
     python_version: &str,
+    platform: &str,
 ) -> Result<()> {
     let uv = python_runner::find_binary_in_path(&["uv"]).ok_or_else(|| {
         anyhow!("`uv` is required to build Python code bundles; please install uv")
     })?;
 
-    let baseline_args =
-        baseline_uv_install_args(pkg_dir, python, baseline_dep_versions, python_version);
+    let baseline_args = baseline_uv_install_args(
+        pkg_dir,
+        python,
+        baseline_dep_versions,
+        python_version,
+        platform,
+    );
     run_uv_command(
         &uv,
         &baseline_args,
@@ -2012,7 +2019,8 @@ fn install_python_dependencies(
     )?;
 
     if let Some(requirements) = requirements_path {
-        let args = requirements_uv_install_args(pkg_dir, requirements, python, python_version);
+        let args =
+            requirements_uv_install_args(pkg_dir, requirements, python, python_version, platform);
         run_uv_command(&uv, &args, "installing requirements file dependencies")?;
     }
 
@@ -3524,6 +3532,7 @@ mod tests {
             runner: None,
             language: PushLanguage::Auto,
             requirements: None,
+            python_platform: None,
             tsconfig: None,
             external_packages: vec![],
             yes: false,
@@ -3553,6 +3562,7 @@ mod tests {
             runner: None,
             language: PushLanguage::Auto,
             requirements: None,
+            python_platform: None,
             tsconfig: None,
             external_packages: vec![],
             yes: false,
@@ -4041,10 +4051,11 @@ mod tests {
     fn uv_install_args_include_selected_python() {
         let pkg_dir = PathBuf::from("/tmp/pkg");
         let python = PathBuf::from("/tmp/custom-python");
-        let rendered = baseline_uv_install_args(&pkg_dir, &python, &[], "3.12")
-            .into_iter()
-            .map(|value| value.to_string_lossy().to_string())
-            .collect::<Vec<_>>();
+        let rendered =
+            baseline_uv_install_args(&pkg_dir, &python, &[], "3.12", "aarch64-manylinux_2_28")
+                .into_iter()
+                .map(|value| value.to_string_lossy().to_string())
+                .collect::<Vec<_>>();
         let python_str = python.to_string_lossy().to_string();
 
         assert!(
@@ -4053,6 +4064,9 @@ mod tests {
                 .any(|window| window[0] == "--python" && window[1] == python_str.as_str()),
             "baseline uv args should pin the selected python interpreter"
         );
+        assert!(rendered.windows(2).any(|window| {
+            window[0] == "--python-platform" && window[1] == "aarch64-manylinux_2_28"
+        }));
     }
 
     #[test]
@@ -4060,10 +4074,16 @@ mod tests {
         let pkg_dir = PathBuf::from("/tmp/pkg");
         let requirements = PathBuf::from("/tmp/requirements.txt");
         let python = PathBuf::from("/tmp/custom-python");
-        let rendered = requirements_uv_install_args(&pkg_dir, &requirements, &python, "3.12")
-            .into_iter()
-            .map(|value| value.to_string_lossy().to_string())
-            .collect::<Vec<_>>();
+        let rendered = requirements_uv_install_args(
+            &pkg_dir,
+            &requirements,
+            &python,
+            "3.12",
+            "aarch64-manylinux_2_28",
+        )
+        .into_iter()
+        .map(|value| value.to_string_lossy().to_string())
+        .collect::<Vec<_>>();
         let python_str = python.to_string_lossy().to_string();
 
         assert!(
@@ -4072,6 +4092,9 @@ mod tests {
                 .any(|window| window[0] == "--python" && window[1] == python_str.as_str()),
             "requirements uv args should pin the selected python interpreter"
         );
+        assert!(rendered.windows(2).any(|window| {
+            window[0] == "--python-platform" && window[1] == "aarch64-manylinux_2_28"
+        }));
     }
 
     #[cfg(unix)]
