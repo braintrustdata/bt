@@ -15,7 +15,7 @@ pub(super) struct CreateArgs {
     #[arg(value_name = "NAME", required_unless_present = "name_flag")]
     name: Option<String>,
     /// Provider name (alternative to the positional argument)
-    #[arg(long = "name", value_name = "NAME")]
+    #[arg(long = "name", value_name = "NAME", conflicts_with = "name")]
     name_flag: Option<String>,
     /// Provider type
     #[arg(long)]

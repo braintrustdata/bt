@@ -187,7 +187,7 @@ async fn organization_metadata_update_omits_secret() {
 #[tokio::test]
 async fn saved_project_metadata_update_omits_value() {
     check_provider_mutation(
-        &["update", PROVIDER_NAME, "--name", "unused-name"],
+        &["update", PROVIDER_NAME],
         true,
         "/v1/env_var",
         json!({

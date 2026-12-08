@@ -35,7 +35,7 @@ struct ProviderSelector {
     #[arg(value_name = "NAME", required_unless_present_any = ["name_flag", "id"])]
     name: Option<String>,
     /// Provider name (alternative to the positional argument)
-    #[arg(long = "name", value_name = "NAME")]
+    #[arg(long = "name", value_name = "NAME", conflicts_with = "name")]
     name_flag: Option<String>,
     /// Select a provider by UUID
     #[arg(long, conflicts_with_all = ["name", "name_flag"])]
@@ -107,6 +107,29 @@ mod tests {
     use clap::{error::ErrorKind, Parser};
 
     use crate::Cli;
+
+    #[test]
+    fn provider_name_forms_conflict() {
+        for (command, required_flags) in [
+            ("create", &["--provider-type", "custom"][..]),
+            ("update", &["--secret-stdin"][..]),
+            ("delete", &[][..]),
+        ] {
+            let args = ["bt", "ai-providers", command]
+                .into_iter()
+                .chain(required_flags.iter().copied());
+
+            for name in [&["test-provider"][..], &["--name", "test-provider"][..]] {
+                Cli::try_parse_from(args.clone().chain(name.iter().copied()))
+                    .expect("either provider name form is accepted");
+            }
+
+            let error =
+                Cli::try_parse_from(args.chain(["test-provider", "--name", "other-provider"]))
+                    .expect_err("positional and named provider names are mutually exclusive");
+            assert_eq!(error.kind(), ErrorKind::ArgumentConflict, "{command}");
+        }
+    }
 
     #[test]
     fn update_requires_a_change_at_parse_time() {
