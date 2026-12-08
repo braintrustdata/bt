@@ -1,6 +1,8 @@
 # Braintrust SDK Installation (Agent Instructions)
 
-## Hard Rules
+Install the Braintrust SDK in one service so it sends traces to Braintrust, without changing what the app does. The install is done when a real run of the app emits a trace to Braintrust and you can give the user its permalink.
+
+## Rules
 
 {RUN_MODE_CONTEXT}
 
@@ -8,9 +10,8 @@
 - **One language, one service per install run.** If the repo has more than one candidate, ask the user which one to instrument before starting. Do not instrument multiple languages or services in the same run.
 - **If the language is unclear, ask the user.** Do not guess. See Step 2.
 - **Install the latest Braintrust SDK.** Do not hard-pin the Braintrust SDK version unless the user asks for it -- use the package manager's normal install (which may produce an exact or a ranged version, whichever is idiomatic for that ecosystem). Build-time dependencies (e.g. Orchestrion for Go) must still be pinned to an exact version -- see the language's install docs.
-- **Set the project name in code.** Do NOT configure project name via env vars.
+- **Set the project name in code**, using the `project` field of `bt status --json`. Do not configure the project name via env vars.
 - **App must run without Braintrust.** If `BRAINTRUST_API_KEY` is missing at runtime, do not crash.
-- **Abort install if API key is not set.** (Do not modify runtime behavior.)
 - **Do not guess APIs.** Use official documentation/examples only.
 - **Do not add eval code** unless explicitly requested.
 - **Do not add manual flush/shutdown logic** unless the app is a short-lived script, serverless function, Lambda, or CLI that exits immediately after LLM calls -- in which case a single `flush()` (or language equivalent) right before exit is correct, since otherwise traces get dropped. Do not add flush/shutdown for long-running processes (servers, daemons, workers).
@@ -19,17 +20,9 @@
 
 ---
 
-## Execution Requirements
-
-Before writing any code:
-
-1. Create a **checklist** from the steps below.
-2. Execute each step in order.
-3. Do not skip steps.
-
----
-
 ## Steps
+
+Work through these in order: Step 1 is a precondition for changing anything, Step 2 decides what to change, and Steps 4 and 5 confirm the install worked.
 
 ### 1. Verify API Key (Install Precondition)
 
@@ -39,7 +32,7 @@ Check if `BRAINTRUST_API_KEY` is exported:
 if env | grep 'BRAINTRUST_API_KEY=' >/dev/null 2>&1 ; then echo "api key set" ; else echo "api key NOT set"; fi
 ```
 
-If not set, **abort installation immediately**.
+If not set, abort the install before changing any files: Steps 4 and 5 need the key to send and confirm a trace.
 
 ---
 
@@ -51,7 +44,7 @@ If not set, **abort installation immediately**.
 
 ---
 
-### 4. Verify Installation (MANDATORY)
+### 4. Verify Installation
 
 - If the SDK relies on build-time or launch-time auto-instrumentation, make sure the project's normal build/run path now uses it. A one-off verification command is not sufficient.
 - Run the application.
@@ -63,15 +56,13 @@ If you do not know how to run the app, ask the user and wait for the response be
 
 ---
 
-### 5. Verify in Braintrust (CRITICAL)
+### 5. Verify in Braintrust
 
 The permalink must be included in the final output. This confirms the full installation succeeded.
 
-The project name is the project field of `bt status --json`. The project must be set in code during installation — do not guess the project name from context.
-
 **How to obtain the permalink:**
 
-Use the project name you configured in code during Step 3 — do not re-derive it, do not guess, and do not read it from the Braintrust UI.
+Use the project name you set in code during Step 3. Do not guess it from repo context or read it from the Braintrust UI.
 
 Most language SDKs print a direct URL to the emitted trace after the app runs. Capture that URL and print it.
 
