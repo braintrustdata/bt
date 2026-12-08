@@ -560,6 +560,7 @@ fn functions_push_help_includes_expected_flags() {
     assert!(stdout.contains("--requirements"));
     assert!(stdout.contains("--tsconfig"));
     assert!(stdout.contains("--external-packages"));
+    assert!(stdout.contains("--root"));
 }
 
 #[test]
@@ -1396,20 +1397,7 @@ fn functions_python_runner_emits_valid_manifest_with_bundle() {
     let runner_script = scripts_dir.join("functions-runner.py");
     let tmp = tempdir().expect("tempdir");
     let stub_root = tmp.path().join("stub");
-    let framework_dir = stub_root.join("braintrust").join("framework2");
-    std::fs::create_dir_all(&framework_dir).expect("create stub framework dir");
-    std::fs::write(stub_root.join("braintrust").join("__init__.py"), "").expect("write __init__");
-    std::fs::write(framework_dir.join("__init__.py"), "").expect("write framework __init__");
-    std::fs::write(
-        framework_dir.join("global_.py"),
-        "functions = []\nprompts = []\nparameters = []\n",
-    )
-    .expect("write global_.py");
-    std::fs::write(
-        framework_dir.join("lazy_load.py"),
-        "from contextlib import nullcontext\n\ndef _set_lazy_load(_enabled):\n    return nullcontext()\n",
-    )
-    .expect("write lazy_load.py");
+    write_python_framework_stub(&stub_root);
 
     let sample_path = tmp.path().join("sample_tool.py");
     std::fs::write(
@@ -1589,6 +1577,126 @@ parameters.append(ParameterItem())
     assert!(
         source_paths.contains(&expected_source),
         "python_bundle.sources should include sample file"
+    );
+}
+
+fn write_python_framework_stub(stub_root: &Path) {
+    let framework_dir = stub_root.join("braintrust").join("framework2");
+    std::fs::create_dir_all(&framework_dir).expect("create stub framework dir");
+    std::fs::write(stub_root.join("braintrust").join("__init__.py"), "").expect("write __init__");
+    std::fs::write(framework_dir.join("__init__.py"), "").expect("write framework __init__");
+    std::fs::write(
+        framework_dir.join("global_.py"),
+        "functions = []\nprompts = []\nparameters = []\n",
+    )
+    .expect("write global_.py");
+    std::fs::write(
+        framework_dir.join("lazy_load.py"),
+        "from contextlib import nullcontext\n\ndef _set_lazy_load(_enabled):\n    return nullcontext()\n",
+    )
+    .expect("write lazy_load.py");
+}
+
+#[test]
+fn functions_python_runner_resolves_imports_from_root() {
+    let Some(python) = find_python() else {
+        eprintln!(
+            "Skipping functions_python_runner_resolves_imports_from_root (python not installed)."
+        );
+        return;
+    };
+
+    let runner_script = repo_root().join("scripts").join("functions-runner.py");
+    let tmp = tempdir().expect("tempdir");
+    let stub_root = tmp.path().join("stub");
+    write_python_framework_stub(&stub_root);
+
+    let project = tmp.path().join("project");
+    let scorers_dir = project.join("scorers");
+    let shared_dir = project.join("shared");
+    std::fs::create_dir_all(&scorers_dir).expect("create scorers dir");
+    std::fs::create_dir_all(&shared_dir).expect("create shared dir");
+    std::fs::write(scorers_dir.join("common.py"), "VALUE = 1\n").expect("write common.py");
+    std::fs::write(shared_dir.join("utils.py"), "OTHER = 2\n").expect("write utils.py");
+    std::fs::write(
+        scorers_dir.join("tool.py"),
+        r#"from braintrust.framework2.global_ import functions
+
+from .common import VALUE
+from shared.utils import OTHER
+
+class Params:
+    @staticmethod
+    def model_json_schema():
+        return {"type": "object", "properties": {}}
+
+class Item:
+    name = "py-tool"
+    slug = "py-tool"
+    parameters = Params
+
+functions.append(Item())
+"#,
+    )
+    .expect("write tool.py");
+    let project = project.canonicalize().expect("canonicalize project");
+    let scorers_dir = project.join("scorers");
+    let tool = scorers_dir.join("tool.py");
+
+    let run_runner = |root: Option<&Path>| {
+        let mut command = Command::new(&python);
+        command
+            .current_dir(&scorers_dir)
+            .env("PYTHONPATH", &stub_root)
+            .arg(&runner_script);
+        if let Some(root) = root {
+            command.arg("--root").arg(root);
+        }
+        command
+            .arg(&tool)
+            .output()
+            .expect("run python functions runner")
+    };
+
+    let output = run_runner(None);
+    assert!(
+        !output.status.success(),
+        "relative import should fail without --root"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&format!("--root {}", project.display())),
+        "expected --root hint, got:\n{stderr}"
+    );
+
+    let output = run_runner(Some(&project));
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        panic!("python functions runner failed:\n{stderr}");
+    }
+    let manifest: Value = serde_json::from_slice(&output.stdout).expect("parse manifest JSON");
+    let bundle = &manifest["files"][0]["python_bundle"];
+    assert_eq!(bundle["entry_module"].as_str(), Some("scorers.tool"));
+    let mut sources = bundle["sources"]
+        .as_array()
+        .expect("python_bundle.sources array")
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|source| {
+            PathBuf::from(source)
+                .strip_prefix(&project)
+                .expect("bundled source should be under --root")
+                .to_path_buf()
+        })
+        .collect::<Vec<_>>();
+    sources.sort();
+    assert_eq!(
+        sources,
+        vec![
+            PathBuf::from("scorers/common.py"),
+            PathBuf::from("scorers/tool.py"),
+            PathBuf::from("shared/utils.py"),
+        ]
     );
 }
 

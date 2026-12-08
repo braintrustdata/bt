@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import argparse
 import asyncio
 import inspect
 import json
@@ -295,26 +296,34 @@ async def collect_function_event_entries(prompts_registry: Any) -> list[dict[str
     return entries
 
 
-async def process_file(file_path: str) -> dict[str, Any]:
+async def process_file(file_path: str, import_root: str) -> dict[str, Any]:
     abs_path = os.path.abspath(strip_extended_length_prefix(file_path))
-    cwd = os.getcwd()
-    if cwd not in sys.path:
-        sys.path.insert(0, cwd)
+    if import_root not in sys.path:
+        sys.path.insert(0, import_root)
 
-    purge_local_modules(cwd, preserve_modules={__name__, "python_runner_common"})
+    purge_local_modules(import_root, preserve_modules={__name__, "python_runner_common"})
     functions_registry, prompts_registry, parameters_registry, lazy_loader = load_framework_globals()
     clear_registry(functions_registry)
     clear_registry(prompts_registry)
     clear_registry(parameters_registry)
 
-    module_name = import_module_name_from_cwd(cwd, abs_path)
+    module_name = import_module_name_from_cwd(import_root, abs_path)
     if module_name is None:
         module_name, extra_paths = resolve_module_info(abs_path)
     else:
-        extra_paths = [cwd]
+        extra_paths = [import_root]
     lazy_ctx = lazy_loader(True) if callable(lazy_loader) else nullcontext()
     with lazy_ctx:
-        import_file(module_name, abs_path, extra_paths)
+        try:
+            import_file(module_name, abs_path, extra_paths)
+        except ImportError as exc:
+            if not str(exc).startswith("attempted relative import"):
+                raise
+            raise ImportError(
+                f"{exc} while importing {abs_path} as '{module_name}' from {import_root}. "
+                "Pass --root with the directory that contains your top-level package, "
+                f"for example --root {os.path.dirname(import_root)}"
+            ) from exc
         code_entries = collect_code_entries(functions_registry)
         prompt_event_entries = await collect_function_event_entries(prompts_registry)
         parameter_event_entries = await collect_function_event_entries(parameters_registry)
@@ -325,7 +334,7 @@ async def process_file(file_path: str) -> dict[str, Any]:
         }
         if code_entries:
             runner_root = os.path.dirname(os.path.abspath(__file__))
-            project_root = os.path.abspath(cwd)
+            project_root = os.path.abspath(import_root)
             path_rest: list[str] = []
             for path_entry in sys.path:
                 if not path_entry:
@@ -336,7 +345,7 @@ async def process_file(file_path: str) -> dict[str, Any]:
                 path_rest.append(entry_abs)
             bundled_sources: list[str] = []
             seen_sources: set[str] = set()
-            for source in collect_python_sources(cwd, abs_path):
+            for source in collect_python_sources(import_root, abs_path):
                 source_abs = os.path.abspath(source)
                 try:
                     common = os.path.commonpath([source_abs, runner_root])
@@ -365,7 +374,7 @@ async def process_file(file_path: str) -> dict[str, Any]:
                     continue
                 seen_sources.add(source_abs)
                 bundled_sources.append(source_abs)
-            for init_source in package_init_sources_for_module(cwd, module_name):
+            for init_source in package_init_sources_for_module(import_root, module_name):
                 if init_source in seen_sources:
                     continue
                 seen_sources.add(init_source)
@@ -405,7 +414,12 @@ def resolve_baseline_dep_versions() -> list[str]:
 
 
 async def main() -> None:
-    files = normalize_file_list(sys.argv[1:])
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--root", default=os.getcwd())
+    parser.add_argument("files", nargs="*")
+    args = parser.parse_args()
+    import_root = os.path.abspath(strip_extended_length_prefix(args.root))
+    files = normalize_file_list(args.files)
     if not files:
         raise RuntimeError("functions-runner.py requires at least one input file")
 
@@ -416,7 +430,7 @@ async def main() -> None:
     }
     for file_path in files:
         with redirect_stdout(sys.stderr):
-            manifest["files"].append(await process_file(file_path))
+            manifest["files"].append(await process_file(file_path, import_root))
 
     sys.stdout.write(json.dumps(manifest))
 
