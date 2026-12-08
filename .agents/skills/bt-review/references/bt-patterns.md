@@ -96,7 +96,7 @@ When a required identifier (name, slug) isn't provided:
 let resource = match identifier {
     Some(s) => fetch_by_identifier(client, s).await?,
     None => {
-        if !std::io::stdin().is_terminal() {
+        if !is_interactive() {
             bail!("<identifier> required. Use: bt <resource> <cmd> <identifier>");
         }
         select_resource_interactive(client).await?
@@ -106,9 +106,9 @@ let resource = match identifier {
 
 **Key rules**:
 
-- Always check `std::io::stdin().is_terminal()` before interactive prompts
+- Check `ui::is_interactive()` before interactive prompts; it also honors `--no-input`
 - Bail message must include the exact command syntax to use non-interactively
-- Use `select_<resource>_interactive()` for fuzzy selection
+- Use `select_<resource>_interactive()` for fuzzy selection (projects use `ui::select_project`)
 
 ### Interactive selection pattern
 
@@ -120,7 +120,7 @@ pub async fn select_resource_interactive(client: &ApiClient, ...) -> Result<Reso
     }
     items.sort_by(|a, b| a.name.cmp(&b.name));
     let names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
-    let selection = ui::fuzzy_select("Select <resource>", &names)?;
+    let selection = ui::fuzzy_select("Select <resource>", &names, 0)?;
     Ok(items[selection].clone())
 }
 ```
@@ -128,14 +128,14 @@ pub async fn select_resource_interactive(client: &ApiClient, ...) -> Result<Reso
 **Key rules**:
 
 - Sort alphabetically before display
-- Use `ui::fuzzy_select()` (wraps dialoguer FuzzySelect with TTY guard)
+- Use `ui::fuzzy_select()` (wraps dialoguer FuzzySelect with TTY and `--no-input` guards)
 - Bail early if list is empty
 - Wrap API call in `with_spinner`
 
 ### Delete confirmation pattern
 
 ```rust
-if std::io::stdin().is_terminal() {
+if !force && is_interactive() {
     let confirm = Confirm::new()
         .with_prompt(format!("Delete <resource> '{}'?", name))
         .default(false)
@@ -149,7 +149,7 @@ if std::io::stdin().is_terminal() {
 **Key rules**:
 
 - Default to `false` (don't delete)
-- Only prompt when stdin is terminal
+- Only prompt when interactive; `--force` / `-f` skips the prompt and requires an explicit identifier
 - Silent (no confirmation) when non-interactive — relies on explicit identifier arg
 - Return `Ok(())` on decline, not an error
 
@@ -233,7 +233,8 @@ Entry point for every subcommand. Parameters are borrowed references, not owned.
 // In main.rs:
 Commands::Resource(CLIArgs { base, args }) => resource::run(base, args).await?
 
-// BaseArgs contains: json, project, api_key, api_url, app_url, env_file
+// BaseArgs flattens LoginBaseArgs (json, quiet, no_input, profile, api_key, api_url, app_url, env_file, ...)
+// and adds org_name and project
 ```
 
 `--json` and `--project` are always available on any resource subcommand.
@@ -248,10 +249,10 @@ Commands::Resource(CLIArgs { base, args }) => resource::run(base, args).await?
 
 ### Spinner usage
 
-- `with_spinner("Loading...", future)` — shows after 300ms, clears on completion
+- `with_spinner("Loading...", future)` — shows after 500ms, clears on completion
 - `with_spinner_visible("Creating...", future, Duration)` — always shows, enforces minimum display time
 - Spinner message: present participle + "..." (e.g., "Loading prompts...", "Deleting project...")
-- Only shows when stderr is terminal
+- Only shows when stderr is a terminal, animations are enabled, and `--quiet` is not set
 
 ### Positional + flag dual args pattern
 
@@ -280,20 +281,18 @@ impl ViewArgs {
 
 **Key rules**:
 
-- Every positional argument MUST have a corresponding `--flag` alternative. Bare positionals without a flag equivalent are not allowed — scripts and automation must be able to pass every argument by name.
+- Every positional argument needs a corresponding `--flag` alternative, so scripts and automation can pass every argument by name.
 - Positional takes precedence over flag. Both are optional (falls back to interactive).
 
 ### Project resolution pattern
 
-Commands that operate within a project scope:
+Commands that operate within a project scope use `project_context::resolve_required_project` (or `resolve_project_optional`):
 
 ```rust
-let project = match base.project {
-    Some(p) => p,
-    None if std::io::stdin().is_terminal() => select_project_interactive(&client).await?,
-    None => anyhow::bail!("--project required (or set BRAINTRUST_DEFAULT_PROJECT)"),
-};
+let project = resolve_required_project(&base, &client, allow_interactive_selection).await?;
 ```
+
+It resolves `--project` / `BRAINTRUST_DEFAULT_PROJECT`, then the configured project, then an interactive `select_project` when allowed, and otherwise fails with `--project required (or set BRAINTRUST_DEFAULT_PROJECT)`.
 
 ### Color/styling conventions
 

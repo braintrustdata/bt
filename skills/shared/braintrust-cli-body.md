@@ -8,16 +8,12 @@ Use the Braintrust `bt` CLI for projects, traces, prompts, and sync workflows.
 
 ## How To Use
 
-1. Confirm auth and context:
-   - `bt status`
-   - `bt profiles list`
-   - `bt projects list`
-2. Run the smallest command that answers the question:
-   - `bt prompts list --project <name>`
-   - `bt view logs --project <name>`
-   - `bt view trace --object-ref <ref> --trace-id <id>`
-3. Prefer machine-readable output for follow-up:
-   - add `--json` when results need further parsing.
+- Run the smallest command that answers the question:
+  - `bt prompts list --project <name>`
+  - `bt view logs --project <name>`
+  - `bt view trace --object-ref <ref> --trace-id <id>`
+- Add `--json` when results need further parsing.
+- If a command fails on auth or targets the wrong org or project, `bt status` shows the active profile, org, and project; `bt profiles list` and `bt projects list` show the alternatives.
 
 ## Guardrails
 
