@@ -352,6 +352,26 @@ jobs:
           targets: ${{ join(matrix.targets, ', ') }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Refresh Windows checksums in the dist manifest
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          # Signing repacks the ZIPs and refreshes their sidecars. cargo-dist
+          # generates sha256.sum from the manifest's hashes.
+          for zip in target/distrib/*-pc-windows-msvc.zip; do
+            name="${zip##*/}"
+            (cd target/distrib && sha256sum --check --strict -- "$name.sha256")
+            hash=$(cut -d ' ' -f 1 "$zip.sha256")
+            jq -e --arg name "$name" --arg hash "$hash" '
+              if .artifacts[$name].checksums.sha256 == null then
+                error("Missing SHA-256 for \($name) in the dist manifest")
+              else
+                .artifacts[$name].checksums.sha256 = $hash
+              end
+            ' dist-manifest.json > dist-manifest.updated.json
+            mv dist-manifest.updated.json dist-manifest.json
+          done
+
       - id: dist-files
         name: Post-build
         shell: bash
@@ -482,6 +502,10 @@ jobs:
           pattern: artifacts-*
           path: target/distrib/
           merge-multiple: true
+
+      - name: Verify release checksums
+        working-directory: target/distrib
+        run: sha256sum --check --strict sha256.sum
 
       - id: host
         shell: bash
