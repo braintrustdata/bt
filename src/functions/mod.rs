@@ -344,8 +344,12 @@ pub(crate) struct PushArgs {
     pub requirements: Option<PathBuf>,
 
     /// Directory Python imports resolve from; module names and bundle paths are relative to it (defaults to the current directory).
-    #[arg(long, env = "BRAINTRUST_FUNCTIONS_PUSH_ROOT", value_name = "PATH")]
-    pub root: Option<PathBuf>,
+    #[arg(
+        long,
+        env = "BRAINTRUST_FUNCTIONS_PUSH_PYTHON_ROOT",
+        value_name = "PATH"
+    )]
+    pub python_root: Option<PathBuf>,
 
     /// Target platform for Python dependency wheels (uv platform syntax, defaults to linux).
     #[arg(

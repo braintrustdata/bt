@@ -560,7 +560,7 @@ fn functions_push_help_includes_expected_flags() {
     assert!(stdout.contains("--requirements"));
     assert!(stdout.contains("--tsconfig"));
     assert!(stdout.contains("--external-packages"));
-    assert!(stdout.contains("--root"));
+    assert!(stdout.contains("--python-root"));
 }
 
 #[test]
@@ -1662,12 +1662,12 @@ functions.append(Item())
     let output = run_runner(None);
     assert!(
         !output.status.success(),
-        "relative import should fail without --root"
+        "relative import should fail without --python-root"
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains(&format!("--root {}", project.display())),
-        "expected --root hint, got:\n{stderr}"
+        stderr.contains(&format!("--python-root {}", project.display())),
+        "expected --python-root hint, got:\n{stderr}"
     );
 
     let output = run_runner(Some(&project));
@@ -1686,7 +1686,7 @@ functions.append(Item())
         .map(|source| {
             PathBuf::from(source)
                 .strip_prefix(&project)
-                .expect("bundled source should be under --root")
+                .expect("bundled source should be under --python-root")
                 .to_path_buf()
         })
         .collect::<Vec<_>>();

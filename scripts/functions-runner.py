@@ -330,8 +330,8 @@ async def process_file(file_path: str, import_root: str) -> dict[str, Any]:
                 raise
             raise ImportError(
                 f"{exc} while importing {abs_path} as '{module_name}' from {import_root}. "
-                "Pass --root with the directory that contains your top-level package, "
-                f"for example --root {os.path.dirname(import_root)}"
+                "Pass --python-root with the directory that contains your top-level package, "
+                f"for example --python-root {os.path.dirname(import_root)}"
             ) from exc
         code_entries = collect_code_entries(functions_registry)
         prompt_event_entries = await collect_function_event_entries(prompts_registry)

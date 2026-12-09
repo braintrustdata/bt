@@ -407,13 +407,13 @@ pub async fn run(base: BaseArgs, args: PushArgs) -> Result<()> {
             "invalid --requirements usage",
         );
     }
-    if args.root.is_some() && selected_language != SourceLanguage::Python {
+    if args.python_root.is_some() && selected_language != SourceLanguage::Python {
         return fail_push(
             &base,
             0,
             HardFailureReason::ManifestSchemaInvalid,
-            "--root can only be used when pushing Python sources".to_string(),
-            "invalid --root usage",
+            "--python-root can only be used when pushing Python sources".to_string(),
+            "invalid --python-root usage",
         );
     }
     if args.tsconfig.is_some() {
@@ -457,7 +457,7 @@ pub async fn run(base: BaseArgs, args: PushArgs) -> Result<()> {
     }
 
     let mut allowed_roots = classified.allowed_roots.clone();
-    let python_root = match args.root.as_deref() {
+    let python_root = match args.python_root.as_deref() {
         Some(root) => match resolve_python_root(root, &files) {
             Ok(root) => {
                 allowed_roots.push(root.clone());
@@ -469,7 +469,7 @@ pub async fn run(base: BaseArgs, args: PushArgs) -> Result<()> {
                     &files,
                     HardFailureReason::ManifestPathMissing,
                     &err.to_string(),
-                    "skipped because --root validation failed",
+                    "skipped because --python-root validation failed",
                 );
             }
         },
@@ -1656,13 +1656,13 @@ fn validate_python_bundle(
 
 fn resolve_python_root(root: &Path, files: &[PathBuf]) -> Result<PathBuf> {
     let root = dunce::canonicalize(root)
-        .with_context(|| format!("failed to resolve --root {}", root.display()))?;
+        .with_context(|| format!("failed to resolve --python-root {}", root.display()))?;
     if !root.is_dir() {
-        bail!("--root {} is not a directory", root.display());
+        bail!("--python-root {} is not a directory", root.display());
     }
     if let Some(file) = files.iter().find(|file| !file.starts_with(&root)) {
         bail!(
-            "--root {} must contain every pushed file, but {} is outside it",
+            "--python-root {} must contain every pushed file, but {} is outside it",
             root.display(),
             file.display()
         );
@@ -3584,7 +3584,7 @@ mod tests {
             language: PushLanguage::Auto,
             requirements: None,
             python_platform: None,
-            root: None,
+            python_root: None,
             tsconfig: None,
             external_packages: vec![],
             yes: false,
@@ -3615,7 +3615,7 @@ mod tests {
             language: PushLanguage::Auto,
             requirements: None,
             python_platform: None,
-            root: None,
+            python_root: None,
             tsconfig: None,
             external_packages: vec![],
             yes: false,
