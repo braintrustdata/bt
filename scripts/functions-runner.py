@@ -168,6 +168,15 @@ def import_module_name_from_cwd(cwd: str, source_file: str) -> str | None:
     return module
 
 
+def imported_from_root(root: str, source_file: str) -> bool:
+    module_name = import_module_name_from_cwd(root, source_file)
+    if module_name is None:
+        return False
+    module = sys.modules.get(module_name.removesuffix(".__init__"))
+    module_file = getattr(module, "__file__", None)
+    return module_file is not None and os.path.abspath(module_file) == source_file
+
+
 def package_init_sources_for_module(cwd: str, module_name: str) -> list[str]:
     package_parts = [part for part in module_name.split(".")[:-1] if part]
     if not package_parts:
@@ -368,7 +377,7 @@ async def process_file(file_path: str, import_root: str) -> dict[str, Any]:
                     if root_common == root:
                         covered_by_other_path_root = True
                         break
-                if covered_by_other_path_root:
+                if covered_by_other_path_root and not imported_from_root(project_root, source_abs):
                     continue
                 if source_abs in seen_sources:
                     continue

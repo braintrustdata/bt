@@ -1642,12 +1642,13 @@ functions.append(Item())
     let project = project.canonicalize().expect("canonicalize project");
     let scorers_dir = project.join("scorers");
     let tool = scorers_dir.join("tool.py");
+    let python_path = std::env::join_paths([&stub_root, &scorers_dir]).expect("join PYTHONPATH");
 
     let run_runner = |root: Option<&Path>| {
         let mut command = Command::new(&python);
         command
             .current_dir(&scorers_dir)
-            .env("PYTHONPATH", &stub_root)
+            .env("PYTHONPATH", &python_path)
             .arg(&runner_script);
         if let Some(root) = root {
             command.arg("--root").arg(root);
