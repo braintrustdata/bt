@@ -463,7 +463,7 @@ fn render_runtime_context(output: &mut String, runtime_context: &serde_json::Val
     }
     if let Some(sdk_major_version) = runtime_context
         .get("sdk_major_version")
-        .and_then(|v| v.as_u64())
+        .and_then(|v| v.as_f64())
     {
         writeln!(
             output,
@@ -560,12 +560,31 @@ mod tests {
 
     #[test]
     fn render_runtime_context_includes_sdk_major_version() {
+        let function: api::Function = serde_json::from_value(serde_json::json!({
+            "id": "00000000-0000-4000-8000-000000000003",
+            "name": "Test scorer",
+            "slug": "test-scorer",
+            "project_id": "00000000-0000-4000-8000-000000000001",
+            "org_id": "00000000-0000-4000-8000-000000000002",
+            "log_id": "p",
+            "function_type": "scorer",
+            "function_data": {
+                "type": "code",
+                "data": {
+                    "type": "inline",
+                    "runtime_context": { "runtime": "node", "version": "22", "sdk_major_version": 4 },
+                    "code": "export default defineScorer(() => 1);"
+                }
+            },
+            "_xact_id": "0000000000000001"
+        }))
+        .expect("decode function");
+        let function_data =
+            serde_json::to_value(&function.function_data).expect("serialize function data");
+
         let mut output = String::new();
-        render_runtime_context(
-            &mut output,
-            &serde_json::json!({ "runtime": "node", "version": "22", "sdk_major_version": 4 }),
-        )
-        .expect("render runtime context");
+        render_runtime_context(&mut output, &function_data["data"]["runtime_context"])
+            .expect("render runtime context");
 
         assert_eq!(
             console::strip_ansi_codes(&output),
