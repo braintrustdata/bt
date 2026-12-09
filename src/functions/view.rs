@@ -218,16 +218,8 @@ async fn render_function(
                     if let Some(data) = fd.get("data") {
                         let data_type = data.get("type").and_then(|t| t.as_str());
 
-                        if let Some(runtime) = data.get("runtime_context").and_then(|rc| {
-                            let rt = rc.get("runtime").and_then(|r| r.as_str())?;
-                            let ver = rc.get("version").and_then(|v| v.as_str()).unwrap_or("");
-                            Some(if ver.is_empty() {
-                                rt.to_string()
-                            } else {
-                                format!("{rt} {ver}")
-                            })
-                        }) {
-                            writeln!(output, "{} {}", console::style("Runtime:").dim(), runtime)?;
+                        if let Some(runtime_context) = data.get("runtime_context") {
+                            render_runtime_context(&mut output, runtime_context)?;
                         }
 
                         match data_type {
@@ -456,6 +448,33 @@ async fn resolve_project_name(client: &ApiClient, project_id: &str) -> Result<St
         .ok_or_else(|| anyhow!("project '{project_id}' not found for function"))
 }
 
+fn render_runtime_context(output: &mut String, runtime_context: &serde_json::Value) -> Result<()> {
+    if let Some(runtime) = runtime_context.get("runtime").and_then(|r| r.as_str()) {
+        let version = runtime_context
+            .get("version")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let runtime = if version.is_empty() {
+            runtime.to_string()
+        } else {
+            format!("{runtime} {version}")
+        };
+        writeln!(output, "{} {}", console::style("Runtime:").dim(), runtime)?;
+    }
+    if let Some(sdk_major_version) = runtime_context
+        .get("sdk_major_version")
+        .and_then(|v| v.as_u64())
+    {
+        writeln!(
+            output,
+            "{} {}",
+            console::style("SDK version:").dim(),
+            sdk_major_version
+        )?;
+    }
+    Ok(())
+}
+
 fn render_prompt_value(output: &mut String, val: &serde_json::Value) -> Result<()> {
     if let Some(model) = val
         .get("options")
@@ -533,4 +552,24 @@ fn render_parameters(output: &mut String, fd: &serde_json::Value) -> Result<()> 
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_runtime_context_includes_sdk_major_version() {
+        let mut output = String::new();
+        render_runtime_context(
+            &mut output,
+            &serde_json::json!({ "runtime": "node", "version": "22", "sdk_major_version": 4 }),
+        )
+        .expect("render runtime context");
+
+        assert_eq!(
+            console::strip_ansi_codes(&output),
+            "Runtime: node 22\nSDK version: 4\n"
+        );
+    }
 }
