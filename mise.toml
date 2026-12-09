@@ -2,7 +2,7 @@
 
 [tools]
 pre-commit = "latest"
-node = "22.15.0"
+node = "22.24.0"
 pnpm = "10.28.2"
 
 [env]
