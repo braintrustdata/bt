@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::io;
 use std::io::Read;
 use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use clap::{builder::BoolishValueParser, Args};
