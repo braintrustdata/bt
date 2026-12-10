@@ -27,11 +27,9 @@ use crate::ui::{
 use crate::utils::new_uuid_id;
 
 const DEFAULT_AGENT_SLUG: &str = "loop-chat";
-const OPTIMIZATION_PROJECT_ID: &str = "d341311b-2103-4065-a607-34f2263dd548";
 const LOOP_LOG_ID: &str = "g";
 const LOOP_ROOT_SPAN_NAME: &str = "executor_session";
 const IS_MERGE_FIELD: &str = "_is_merge";
-const BRAINTRUST_PROD_API_URL: &str = "https://api.braintrust.dev";
 
 #[derive(Debug, Clone, Args)]
 #[command(after_help = "\
@@ -102,22 +100,21 @@ pub struct LoopArgs {
 enum HarnessArg {
     Default,
     Codex,
-    #[value(name = "claude-code")]
-    ClaudeCode,
+    Pi,
 }
 
 impl std::fmt::Display for HarnessArg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_wire())
+        f.write_str(self.as_wire().unwrap_or("default"))
     }
 }
 
 impl HarnessArg {
-    fn as_wire(self) -> &'static str {
+    fn as_wire(self) -> Option<&'static str> {
         match self {
-            Self::Default => "default",
-            Self::Codex => "codex",
-            Self::ClaudeCode => "claude-code",
+            Self::Default => None,
+            Self::Codex => Some("codex"),
+            Self::Pi => Some("pi"),
         }
     }
 
@@ -176,8 +173,7 @@ pub async fn run(base: BaseArgs, args: LoopArgs) -> Result<()> {
 
     let ctx = resolve_project_command_context_with_auth_mode(&base, false).await?;
     let runtime_url = resolve_loop_runtime_url(ctx.client.base_url(), args.runtime_url.as_deref())?;
-    let trace_parent_config =
-        resolve_loop_trace_parent_config(ctx.client.base_url(), args.trace_parent.as_deref())?;
+    let trace_parent_config = resolve_loop_trace_parent_config(args.trace_parent.as_deref())?;
     let client = LoopRuntimeClient::new(runtime_url.as_str(), ctx.client.api_key())?;
     let settings = TurnSettings::from_args(&args);
 
@@ -245,13 +241,11 @@ enum TraceParentConfig {
     None,
     Explicit(String),
     ExplicitProjectName(String),
-    UiLogging { project_id: String },
 }
 
 struct TraceParentState {
     config: TraceParentConfig,
     logging_session: Option<LoopLoggingSession>,
-    logging_failed: bool,
 }
 
 impl TraceParentState {
@@ -259,7 +253,6 @@ impl TraceParentState {
         Self {
             config,
             logging_session: None,
-            logging_failed: false,
         }
     }
 
@@ -290,23 +283,6 @@ impl TraceParentState {
                     .as_ref()
                     .map(|session| session.parent().to_string()))
             }
-            TraceParentConfig::UiLogging { project_id } => {
-                if self.logging_session.is_none() && !self.logging_failed {
-                    match LoopLoggingSession::start(&ctx.client, ctx, project_id, input).await {
-                        Ok(session) => {
-                            self.logging_session = Some(session);
-                        }
-                        Err(err) => {
-                            self.logging_failed = true;
-                            warn_loop_logging_failure(&err, "continuing without a trace parent");
-                        }
-                    }
-                }
-                Ok(self
-                    .logging_session
-                    .as_ref()
-                    .map(|session| session.parent().to_string()))
-            }
         }
     }
 
@@ -323,7 +299,6 @@ impl TraceParentState {
 }
 
 fn resolve_loop_trace_parent_config(
-    api_url: &str,
     explicit_trace_parent: Option<&str>,
 ) -> Result<TraceParentConfig> {
     if let Some(trace_parent) = explicit_trace_parent {
@@ -337,18 +312,7 @@ fn resolve_loop_trace_parent_config(
         return Ok(TraceParentConfig::Explicit(trace_parent.to_string()));
     }
 
-    if should_auto_trace_loop(api_url) {
-        Ok(TraceParentConfig::UiLogging {
-            project_id: OPTIMIZATION_PROJECT_ID.to_string(),
-        })
-    } else {
-        Ok(TraceParentConfig::None)
-    }
-}
-
-fn should_auto_trace_loop(api_url: &str) -> bool {
-    let normalized = api_url.trim().trim_end_matches('/');
-    normalized.eq_ignore_ascii_case(BRAINTRUST_PROD_API_URL)
+    Ok(TraceParentConfig::None)
 }
 
 async fn run_interactive_chat(
@@ -923,26 +887,26 @@ impl LoopRuntimeClient {
         let agent = self.agent_by_slug(&ctx.project.id, &args.agent).await?;
         let conversation_id = args.conversation.as_deref().filter(|value| is_uuid(value));
         let conversation_slug = args.conversation.as_deref().filter(|value| !is_uuid(value));
-        self.post(
-            &format!("/agent/{}/conversation", encode(&agent.id)),
-            &json!({
-                "conversation_id": conversation_id,
-                "conversation_slug": conversation_slug,
-                "conversation_name": args.conversation_name.as_deref(),
-                "harness": settings.harness.as_wire(),
-            }),
-        )
-        .await
-        .map_err(|err| {
-            LoopCommandError::new(
-                format!(
-                    "failed to create or resolve Loop conversation for project '{}'",
-                    ctx.project.name
-                ),
-                err,
-            )
-            .into()
-        })
+        let mut body = json!({
+            "conversation_id": conversation_id,
+            "conversation_slug": conversation_slug,
+            "conversation_name": args.conversation_name.as_deref(),
+        });
+        if let Some(harness) = settings.harness.as_wire() {
+            body["harness"] = json!(harness);
+        }
+        self.post(&format!("/agent/{}/conversation", encode(&agent.id)), &body)
+            .await
+            .map_err(|err| {
+                LoopCommandError::new(
+                    format!(
+                        "failed to create or resolve Loop conversation for project '{}'",
+                        ctx.project.name
+                    ),
+                    err,
+                )
+                .into()
+            })
     }
 
     async fn list_conversations(
@@ -1454,7 +1418,8 @@ fn event_starts_visible_output(event: &RuntimeEvent) -> bool {
 #[derive(Debug, Serialize)]
 struct SubmitTurnBody<'a> {
     input: Vec<Value>,
-    harness: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    harness: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     model: Option<&'a str>,
 }
@@ -1680,35 +1645,22 @@ mod tests {
     }
 
     #[test]
-    fn loop_trace_parent_auto_matches_braintrust_prod_api_url() {
+    fn default_turn_defers_harness_selection_to_the_runtime() {
+        let body = SubmitTurnBody {
+            input: Vec::new(),
+            harness: HarnessArg::Default.as_wire(),
+            model: None,
+        };
         assert_eq!(
-            resolve_loop_trace_parent_config("https://api.braintrust.dev/", None)
-                .expect("trace parent"),
-            TraceParentConfig::UiLogging {
-                project_id: OPTIMIZATION_PROJECT_ID.to_string()
-            }
+            serde_json::to_value(body).expect("turn body"),
+            json!({ "input": [] })
         );
     }
 
     #[test]
-    fn loop_trace_parent_auto_omits_non_prod_remote_api_urls() {
+    fn loop_trace_parent_is_opt_in() {
         assert_eq!(
-            resolve_loop_trace_parent_config("https://api-eu.braintrust.dev", None)
-                .expect("trace parent"),
-            TraceParentConfig::None
-        );
-        assert_eq!(
-            resolve_loop_trace_parent_config("https://staging-api.braintrust.dev", None)
-                .expect("trace parent"),
-            TraceParentConfig::None
-        );
-        assert_eq!(
-            resolve_loop_trace_parent_config("https://runtime.example.test", None)
-                .expect("trace parent"),
-            TraceParentConfig::None
-        );
-        assert_eq!(
-            resolve_loop_trace_parent_config("http://localhost:8000", None).expect("trace parent"),
+            resolve_loop_trace_parent_config(None).expect("trace parent"),
             TraceParentConfig::None
         );
     }
@@ -1716,11 +1668,8 @@ mod tests {
     #[test]
     fn loop_trace_parent_explicit_override_wins() {
         assert_eq!(
-            resolve_loop_trace_parent_config(
-                "https://runtime.example.test",
-                Some(" project_name:test-project "),
-            )
-            .expect("trace parent"),
+            resolve_loop_trace_parent_config(Some(" project_name:test-project "),)
+                .expect("trace parent"),
             TraceParentConfig::ExplicitProjectName("test-project".to_string())
         );
     }
@@ -1735,8 +1684,7 @@ mod tests {
         );
         let padded_parent = format!(" {parent} ");
         assert_eq!(
-            resolve_loop_trace_parent_config("https://runtime.example.test", Some(&padded_parent))
-                .expect("trace parent"),
+            resolve_loop_trace_parent_config(Some(&padded_parent)).expect("trace parent"),
             TraceParentConfig::Explicit(parent)
         );
     }
@@ -1784,8 +1732,8 @@ mod tests {
     #[test]
     fn interactive_command_clears_model_and_detects_exit() {
         let mut settings = TurnSettings {
-            harness: HarnessArg::ClaudeCode,
-            model: Some("claude-opus-4-5".to_string()),
+            harness: HarnessArg::Codex,
+            model: Some("gpt-5.4".to_string()),
         };
 
         assert_eq!(
