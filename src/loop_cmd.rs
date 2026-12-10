@@ -13,6 +13,7 @@ use reqwest::header::{ACCEPT, ACCEPT_ENCODING};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use urlencoding::encode;
+use uuid::Uuid;
 
 use crate::args::BaseArgs;
 use crate::http::{
@@ -275,7 +276,8 @@ impl TraceParentState {
                             anyhow!("trace parent project '{project_name}' not found")
                         })?;
                     let session =
-                        LoopLoggingSession::start(&ctx.client, ctx, &project.id, input).await?;
+                        LoopLoggingSession::start(&ctx.client, ctx, &project.id.to_string(), input)
+                            .await?;
                     self.logging_session = Some(session);
                 }
                 Ok(self
@@ -756,7 +758,7 @@ async fn insert_loop_logging_event(client: &ApiClient, event: Value) -> Result<(
 }
 
 async fn insert_loop_logging_rows(client: &ApiClient, rows: &[Map<String, Value>]) -> Result<()> {
-    let mut uploader = Logs3BatchUploader::new(
+    let uploader = Logs3BatchUploader::new(
         client.base_url(),
         client.api_key().to_string(),
         Some(client.org_name().to_string()),
@@ -911,7 +913,7 @@ impl LoopRuntimeClient {
 
     async fn list_conversations(
         &self,
-        project_id: &str,
+        project_id: &Uuid,
         args: &LoopArgs,
     ) -> Result<ListConversationsResponse> {
         let agent = self.agent_by_slug(project_id, &args.agent).await?;
@@ -942,11 +944,10 @@ impl LoopRuntimeClient {
         Ok(response)
     }
 
-    async fn agent_by_slug(&self, project_id: &str, slug: &str) -> Result<AgentRecord> {
+    async fn agent_by_slug(&self, project_id: &Uuid, slug: &str) -> Result<AgentRecord> {
         let response: ListAgentsResponse = self
             .get(&format!(
-                "/agent?project_id={}&slug={}",
-                encode(project_id),
+                "/agent?project_id={project_id}&slug={}",
                 encode(slug),
             ))
             .await
