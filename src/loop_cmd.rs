@@ -53,15 +53,11 @@ pub struct LoopArgs {
     message: Vec<String>,
 
     /// Loop Runtime base URL. Defaults to the Braintrust API URL plus /loop/runtime.
-    #[arg(
-        long = "runtime-url",
-        env = "BT_LOOP_RUNTIME_URL",
-        hide_env_values = true
-    )]
+    #[arg(long)]
     runtime_url: Option<String>,
 
     /// Loop agent slug to use or create
-    #[arg(long, env = "BT_LOOP_AGENT", default_value = DEFAULT_AGENT_SLUG)]
+    #[arg(long, default_value = DEFAULT_AGENT_SLUG)]
     agent: String,
 
     /// List recent Loop conversations instead of starting a chat
@@ -69,31 +65,27 @@ pub struct LoopArgs {
     list: bool,
 
     /// Number of conversations to list
-    #[arg(long, env = "BT_LOOP_LIMIT", default_value_t = 20)]
+    #[arg(long, default_value_t = 20)]
     limit: usize,
 
     /// Conversation slug or id to resume. Creates a slug if it does not exist.
-    #[arg(long, short = 'c', env = "BT_LOOP_CONVERSATION")]
+    #[arg(long, short = 'c')]
     conversation: Option<String>,
 
     /// Name for a newly created conversation
-    #[arg(long = "conversation-name", env = "BT_LOOP_CONVERSATION_NAME")]
+    #[arg(long)]
     conversation_name: Option<String>,
 
     /// Initial backend harness to use
-    #[arg(long, env = "BT_LOOP_HARNESS", value_enum, default_value_t = HarnessArg::Default)]
+    #[arg(long, env = "BRAINTRUST_LOOP_HARNESS", value_enum, default_value_t = HarnessArg::Default)]
     harness: HarnessArg,
 
     /// Initial model override
-    #[arg(long, env = "BT_LOOP_MODEL")]
+    #[arg(long, env = "BRAINTRUST_LOOP_MODEL")]
     model: Option<String>,
 
     /// Braintrust trace parent passed through to Loop Runtime for provider tracing
-    #[arg(
-        long = "trace-parent",
-        env = "BT_LOOP_TRACE_PARENT",
-        hide_env_values = true
-    )]
+    #[arg(long)]
     trace_parent: Option<String>,
 }
 
