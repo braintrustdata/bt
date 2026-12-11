@@ -26,6 +26,8 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
 
     let rail = tone(Color::DarkGray);
     let muted = tone(Color::Gray);
+    let secondary = tone(Color::Indexed(245));
+    let wordmark = tone(Color::Indexed(249));
     let accent = tone(Color::Cyan).add_modifier(Modifier::BOLD);
     let mut compose = wrap_editor(&chat.editor.input, usize::from(area.width - 6));
     let prefix = wrap_editor(
@@ -68,25 +70,30 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
         Span::styled("  ·  ", rail),
         Span::raw(model),
     ];
-    let mut thread = vec![Span::styled("Thread  ", muted), Span::raw(thread)];
+    let mut thread = vec![Span::raw("Thread  "), Span::raw(thread)];
     let rows = if show_logo {
-        context.insert(0, Span::styled(LOOP_LOGO[1], accent));
-        thread.insert(0, Span::styled(LOOP_LOGO[2], accent));
+        context.insert(0, Span::styled(LOOP_LOGO[1], wordmark));
+        thread.insert(0, Span::styled(LOOP_LOGO[2], wordmark));
         vec![
-            Line::from(Span::styled(LOOP_LOGO[0], accent)),
+            Line::from(Span::styled(LOOP_LOGO[0], wordmark)),
             Line::from(context),
             Line::from(thread),
         ]
     } else {
         context.splice(
             ..0,
-            [Span::styled("  Loop", accent), Span::styled("  /  ", rail)],
+            [
+                Span::styled("  Loop", wordmark),
+                Span::styled("  /  ", rail),
+            ],
         );
         thread.insert(0, Span::raw("  "));
         vec![Line::from(context), Line::from(thread)]
     };
     frame.render_widget(
-        Paragraph::new(rows).block(Block::new().borders(Borders::BOTTOM).border_style(rail)),
+        Paragraph::new(rows)
+            .style(secondary)
+            .block(Block::new().borders(Borders::BOTTOM).border_style(rail)),
         header,
     );
 
@@ -132,7 +139,6 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
         composer,
     );
     let review_style = tone(Color::LightYellow);
-    let footer_style = tone(Color::Indexed(245));
     let mut footer_text = vec![Span::raw("  ")];
     let shortcuts = if pending > 0 {
         footer_text.push(Span::styled(
@@ -141,12 +147,12 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
         ));
         "Ctrl+R  review action    Wheel/PgUp/PgDn  scroll    Ctrl+C  exit"
     } else if let Some(status) = chat.status {
-        footer_text.push(Span::styled(format!("{status}    "), footer_style));
+        footer_text.push(Span::styled(format!("{status}    "), secondary));
         "Wheel/PgUp/PgDn  scroll    Ctrl+C  detach and exit"
     } else {
         "Enter  send    Shift+Enter  newline    Wheel/PgUp/PgDn  scroll    /help"
     };
-    footer_text.push(Span::styled(shortcuts, footer_style));
+    footer_text.push(Span::styled(shortcuts, secondary));
     frame.render_widget(Paragraph::new(Line::from(footer_text)), footer);
 
     if let Some(approval) = chat.review.as_ref().and_then(|id| chat.pending.get(id)) {
