@@ -10,10 +10,12 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use super::Chat;
 use crate::loop_cmd::output::terminal_text;
 
-const LOOP_LOGO: [&str; 3] = [
-    "  |     __   __   __    ",
-    r"  |    /  \ /  \ |__)  ",
-    r"  |___ \__/ \__/ |     ",
+const BRAINTRUST_MARK: [&str; 5] = [
+    "    ##  ##    ",
+    "  ####  ####  ",
+    "   ###  ###   ",
+    "  ####  ####  ",
+    "    ##  ##    ",
 ];
 
 pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) {
@@ -27,7 +29,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
     let rail = tone(Color::DarkGray);
     let muted = tone(Color::Gray);
     let secondary = tone(Color::Indexed(245));
-    let wordmark = tone(Color::Indexed(249));
+    let brand = tone(Color::Indexed(249));
     let accent = tone(Color::Cyan).add_modifier(Modifier::BOLD);
     let mut compose = wrap_editor(&chat.editor.input, usize::from(area.width - 6));
     let prefix = wrap_editor(
@@ -45,8 +47,8 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
             compose.push(String::new());
         }
     }
-    let show_logo = area.width >= 70 && area.height >= 12;
-    let header_height = if show_logo { 4 } else { 3 };
+    let show_logo = area.width >= 54 && area.height >= 13;
+    let header_height = if show_logo { 6 } else { 3 };
     let visible_editor = compose
         .len()
         .min(5)
@@ -72,20 +74,19 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
     ];
     let mut thread = vec![Span::raw("Thread  "), Span::raw(thread)];
     let rows = if show_logo {
-        context.insert(0, Span::styled(LOOP_LOGO[1], wordmark));
-        thread.insert(0, Span::styled(LOOP_LOGO[2], wordmark));
+        context.insert(0, Span::styled(BRAINTRUST_MARK[1], brand));
+        thread.insert(0, Span::styled(BRAINTRUST_MARK[3], brand));
         vec![
-            Line::from(Span::styled(LOOP_LOGO[0], wordmark)),
+            Line::from(Span::styled(BRAINTRUST_MARK[0], brand)),
             Line::from(context),
+            Line::from(Span::styled(BRAINTRUST_MARK[2], brand)),
             Line::from(thread),
+            Line::from(Span::styled(BRAINTRUST_MARK[4], brand)),
         ]
     } else {
         context.splice(
             ..0,
-            [
-                Span::styled("  Loop", wordmark),
-                Span::styled("  /  ", rail),
-            ],
+            [Span::styled("  Loop", brand), Span::styled("  /  ", rail)],
         );
         thread.insert(0, Span::raw("  "));
         vec![Line::from(context), Line::from(thread)]
@@ -336,7 +337,8 @@ mod tests {
             false,
         );
         let view = draw_chat(&mut chat, 80, 23);
-        assert!(view.contains(LOOP_LOGO[2]));
+        assert!(view.contains("  ####  ####  test-project"));
+        assert!(view.contains("  ####  ####  Thread"));
         assert!(draw_chat(&mut chat, 40, 23).contains("Loop  /  test-project"));
         assert!(view.contains("▌ You"));
         assert!(view.contains("● Loop"));
@@ -365,7 +367,7 @@ mod tests {
         assert!(tail.contains("Reply 19"));
         chat.mouse(wheel(13));
         assert_eq!(draw_chat(&mut chat, 80, 15), tail);
-        chat.mouse(wheel(5));
+        chat.mouse(wheel(7));
         assert!(!draw_chat(&mut chat, 80, 15).contains("Reply 19"));
         assert!(chat.navigation(KeyEvent::new(KeyCode::End, KeyModifiers::CONTROL)));
         assert_eq!(draw_chat(&mut chat, 80, 15), tail);
