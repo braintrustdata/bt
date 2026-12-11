@@ -194,20 +194,6 @@ impl Runtime {
         Ok(())
     }
 
-    pub(super) async fn cancel(&self, thread: &ThreadRef, turn_id: &str) -> Result<Cancellation> {
-        let url = self.thread_endpoint(thread, &["turn", turn_id, "cancel"])?;
-        let response = self
-            .request(Method::POST, url)
-            .timeout(DEFAULT_HTTP_TIMEOUT)
-            .send()
-            .await?;
-        checked(response)
-            .await?
-            .json()
-            .await
-            .context("decode Loop cancellation")
-    }
-
     pub(super) async fn approve(
         &self,
         thread: &ThreadRef,
@@ -373,7 +359,7 @@ pub(super) struct EventPage {
     pub cursor: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub(super) struct Event {
     pub id: String,
     pub turn_id: Option<String>,
@@ -392,11 +378,6 @@ impl Event {
     pub(super) fn custom_kind(&self) -> Option<&str> {
         self.data.get("event_type").and_then(Value::as_str)
     }
-}
-
-#[derive(Serialize, Deserialize)]
-pub(super) struct Cancellation {
-    pub canceled_active_turn: bool,
 }
 
 #[derive(Serialize)]

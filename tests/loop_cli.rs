@@ -1,6 +1,7 @@
 use std::io::Write as _;
 use std::net::TcpListener;
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 
 use actix_web::{web, App, HttpRequest, HttpResponse, HttpServer};
@@ -29,6 +30,7 @@ struct Fixture {
     base_url: String,
     requests: Mutex<Vec<(String, String, Value)>>,
     observed: Condvar,
+    dashboard_resolved: AtomicBool,
 }
 
 fn thread() -> Value {
@@ -87,7 +89,6 @@ async fn serve(req: HttpRequest, bytes: web::Bytes, fixture: web::Data<Fixture>)
     let agent = json!({"id": AGENT, "name": "Loop", "slug": "loop-chat"});
     let threads = format!("/loop/runtime/agent/{AGENT}/thread");
     let thread_path = format!("{threads}/{THREAD}");
-    let turn_path = format!("{thread_path}/turn/{TURN}");
 
     if path == "/loop/runtime/agent" && method == "GET" {
         assert_eq!(query, format!("project_id={PROJECT}&slug=loop-chat"));
@@ -176,21 +177,19 @@ async fn serve(req: HttpRequest, bytes: web::Bytes, fixture: web::Data<Fixture>)
                                     "message": "Review the test operation", "request": {"secret": "omit-this"}},
                     }),
                 );
-                if requests
-                    .iter()
-                    .any(|(_, uri, _)| uri.ends_with("/approval-response"))
-                {
+                if fixture.dashboard_resolved.load(Ordering::Acquire) {
                     page(vec![
-                        approval,
                         event(
                             "event-2",
                             json!({
                                 "type": "custom", "event_type": "agent_runtime.approval_response",
-                                "payload": {"approval_id": "test-approval", "approved": false},
+                                "payload": {"approval_id": "test-approval", "approved": true},
                             }),
                         ),
                         end,
                     ])
+                } else if query.contains("after=event-1") {
+                    page(vec![])
                 } else {
                     page(vec![approval])
                 }
@@ -225,16 +224,6 @@ async fn serve(req: HttpRequest, bytes: web::Bytes, fixture: web::Data<Fixture>)
         }
         return response.body(": disconnected\n\n");
     }
-    if path == format!("{turn_path}/approval-response") && method == "POST" {
-        assert_eq!(
-            data,
-            json!({"session_id": SESSION, "approval_id": "test-approval", "approved": false})
-        );
-        return HttpResponse::Accepted().json(json!({"event_id": "event-2"}));
-    }
-    if path == format!("{turn_path}/cancel") && method == "POST" {
-        return HttpResponse::Accepted().json(json!({"canceled_active_turn": true}));
-    }
     HttpResponse::NotFound().body("unexpected fixture route")
 }
 
@@ -246,6 +235,7 @@ fn with_fixture(scenario: Scenario, run: impl FnOnce(&FixtureRunner) + Send + 's
         base_url,
         requests: Mutex::new(Vec::new()),
         observed: Condvar::new(),
+        dashboard_resolved: AtomicBool::new(false),
     });
     let server_state = fixture.clone();
     let system = actix_web::rt::System::new();
@@ -422,50 +412,67 @@ fn exact_resume_does_not_create_a_thread_and_failed_turn_exits_nonzero() {
 }
 
 #[test]
-fn approval_exits_with_handles_and_an_explicit_decision_can_resume_the_turn() {
-    with_fixture(Scenario::Approval, |fixture| {
-        let report = result(
-            fixture.run(&["send", "--thread", THREAD, "test"], None),
-            false,
+fn unattended_send_blocks_until_the_dashboard_resolves_approval() {
+    with_fixture(Scenario::Approval, |runner| {
+        let mut child = runner
+            .command(&["send", "--thread", THREAD, "test", "--timeout", "12s"])
+            .spawn()
+            .expect("spawn bt");
+        let requests = runner.fixture.requests.lock().expect("requests");
+        let (requests, waited) = runner
+            .fixture
+            .observed
+            .wait_timeout_while(requests, std::time::Duration::from_secs(5), |requests| {
+                !requests
+                    .iter()
+                    .any(|(_, uri, _)| uri.contains("/event/watch?after=event-1"))
+            })
+            .expect("wait for approval pause");
+        drop(requests);
+        assert!(
+            !waited.timed_out(),
+            "send did not continue watching after approval was requested"
         );
-        assert_eq!(report["status"], "awaiting_approval");
-        let approval = &report["approvals"][0];
-        assert_eq!(approval["session_id"], SESSION);
-        assert_eq!(approval["approval_id"], "test-approval");
-        assert!(approval.get("request").is_none());
-        assert_eq!(fixture.request_count("POST", "/approval-response"), 0);
-        result(
-            fixture.run(
-                &[
-                    "approve",
-                    THREAD,
-                    TURN,
-                    "deny",
-                    "--session",
-                    SESSION,
-                    "--approval",
-                    "test-approval",
-                ],
-                None,
-            ),
-            true,
-        );
-        let report = result(
-            fixture.run(&["wait", THREAD, TURN, "--timeout", "2s"], None),
-            true,
-        );
+        assert!(child.try_wait().expect("status").is_none());
+        assert_eq!(runner.request_count("POST", "/approval-response"), 0);
+
+        runner
+            .fixture
+            .dashboard_resolved
+            .store(true, Ordering::Release);
+        let output = child.wait_with_output().expect("bt");
+        let note = String::from_utf8_lossy(&output.stderr);
+        assert!(note.contains(&format!("/app/test-org/p/test-project/loop/{THREAD}")));
+        assert!(!note.contains("omit-this"));
+        let report = result(output, true);
         assert_eq!(report["status"], "completed");
-        assert_eq!(fixture.request_count("POST", "/turn"), 1);
+        assert_eq!(report["turn_id"], TURN);
+        assert_eq!(runner.request_count("POST", "/turn"), 1);
+        assert_eq!(runner.request_count("POST", "/approval-response"), 0);
     });
 }
 
 #[test]
-fn cancel_and_timeout_preserve_the_distinction_between_remote_and_local_state() {
-    with_fixture(Scenario::Canceled, |fixture| {
-        let acknowledgment = result(fixture.run(&["cancel", THREAD, TURN], None), true);
-        assert_eq!(acknowledgment["canceled_active_turn"], true);
-        let report = result(fixture.run(&["wait", THREAD, TURN], None), false);
+fn command_line_cannot_approve_wait_or_cancel_a_turn() {
+    with_fixture(Scenario::Rejected, |runner| {
+        for command in ["approve", "wait", "cancel"] {
+            let output = runner.run(&[command], None);
+            assert_eq!(output.status.code(), Some(2));
+            assert!(String::from_utf8_lossy(&output.stderr).contains("unrecognized subcommand"));
+        }
+        assert!(runner.fixture.requests.lock().unwrap().is_empty());
+    });
+}
+
+#[test]
+fn remote_cancellation_and_local_timeout_are_distinct() {
+    with_fixture(Scenario::Canceled, |runner| {
+        let report = result(
+            runner.run(&["send", "--thread", THREAD, "test"], None),
+            false,
+        );
         assert_eq!(report["status"], "canceled");
+        assert_eq!(runner.request_count("POST", "/cancel"), 0);
     });
     with_fixture(Scenario::Timeout, |fixture| {
         let report = result(

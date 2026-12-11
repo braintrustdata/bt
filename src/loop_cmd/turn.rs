@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
@@ -8,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::output::quote_arg;
 use super::runtime::{Event, EventQuery, Runtime, ThreadRef};
 
 const EVENT_PAGE_SIZE: u32 = 100;
@@ -24,8 +22,6 @@ pub(super) struct Report {
     pub answer: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub approvals: Vec<Approval>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -34,7 +30,6 @@ pub(super) enum Status {
     Completed,
     Failed,
     Canceled,
-    AwaitingApproval,
     TimedOut,
     Detached,
     Incomplete,
@@ -46,13 +41,14 @@ impl Status {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub(super) struct Approval {
     pub session_id: String,
     pub approval_id: String,
     pub tool_name: Option<String>,
     pub message: Option<String>,
     pub justification: Option<String>,
+    pub request: Value,
 }
 
 #[derive(Deserialize)]
@@ -61,12 +57,32 @@ struct ApprovalPayload {
     tool_name: Option<String>,
     message: Option<String>,
     justification: Option<String>,
+    #[serde(default)]
+    request: Value,
+}
+
+impl Approval {
+    pub(super) fn from_event(event: &Event) -> Result<Self> {
+        let payload: ApprovalPayload = serde_json::from_value(event.data["payload"].clone())
+            .context("invalid Loop approval request")?;
+        Ok(Self {
+            session_id: event
+                .session_id
+                .clone()
+                .context("Loop approval is missing its session ID")?,
+            approval_id: payload.approval_id,
+            tool_name: payload.tool_name,
+            message: payload.message,
+            justification: payload.justification,
+            request: payload.request,
+        })
+    }
 }
 
 #[derive(Debug)]
 pub(crate) struct TurnFailure {
     pub(super) report: Report,
-    pub(super) project: String,
+    pub(super) dashboard: String,
 }
 
 impl TurnFailure {
@@ -86,35 +102,8 @@ impl fmt::Display for TurnFailure {
         if let Some(error) = &report.error {
             write!(f, " {error}")?;
         }
-        let project = quote_arg(&self.project);
-        for approval in &report.approvals {
-            writeln!(f)?;
-            if let Some(tool) = &approval.tool_name {
-                write!(f, "Tool {}. ", super::output::terminal_text(tool))?;
-            }
-            if let Some(reason) = approval
-                .justification
-                .as_ref()
-                .or(approval.message.as_ref())
-            {
-                writeln!(f, "{}", super::output::terminal_text(reason))?;
-            }
-            write!(
-                f,
-                "Review the action in Loop, then use: bt loop approve {} {} approve --project {project} --session {} --approval {} (use deny to reject)",
-                report.thread_id,
-                quote_arg(&report.turn_id),
-                quote_arg(&approval.session_id),
-                quote_arg(&approval.approval_id),
-            )?;
-        }
         if !report.status.terminal() {
-            write!(
-                f,
-                "\nResume with: bt loop wait {} {} --project {project}",
-                report.thread_id,
-                quote_arg(&report.turn_id)
-            )?;
+            write!(f, "\nOpen the thread in Loop: {}", self.dashboard)?;
         }
         Ok(())
     }
@@ -127,13 +116,12 @@ struct Progress {
     cursor: Option<String>,
     answer: Option<String>,
     error: Option<String>,
-    approvals: BTreeMap<String, Approval>,
     canceled: bool,
     ended: bool,
 }
 
 impl Progress {
-    fn observe(&mut self, event: Event) -> Result<()> {
+    fn observe(&mut self, event: Event) {
         match event.kind() {
             "messages" => {
                 if let Some(last) = messages(&event)
@@ -153,41 +141,12 @@ impl Progress {
                 ));
             }
             "turn_ended" => self.ended = true,
-            "custom" => match event.custom_kind() {
-                Some("agent_runtime.turn_canceled") => self.canceled = true,
-                Some("agent_runtime.approval_requested") => {
-                    let payload: ApprovalPayload =
-                        serde_json::from_value(event.data["payload"].clone())
-                            .context("invalid Loop approval request")?;
-                    let session_id = event
-                        .session_id
-                        .context("Loop approval request is missing its session ID")?;
-                    self.approvals.insert(
-                        payload.approval_id.clone(),
-                        Approval {
-                            session_id,
-                            approval_id: payload.approval_id,
-                            tool_name: payload.tool_name,
-                            message: payload.message,
-                            justification: payload.justification,
-                        },
-                    );
-                }
-                Some("agent_runtime.approval_response") => {
-                    if let Some(id) = event
-                        .data
-                        .pointer("/payload/approval_id")
-                        .and_then(Value::as_str)
-                    {
-                        self.approvals.remove(id);
-                    }
-                }
-                _ => {}
-            },
+            "custom" if event.custom_kind() == Some("agent_runtime.turn_canceled") => {
+                self.canceled = true;
+            }
             _ => {}
         }
         self.cursor = Some(event.id);
-        Ok(())
     }
 
     fn outcome(&self) -> Option<Status> {
@@ -199,8 +158,6 @@ impl Progress {
             } else {
                 Status::Completed
             })
-        } else if !self.approvals.is_empty() {
-            Some(Status::AwaitingApproval)
         } else {
             None
         }
@@ -211,25 +168,31 @@ pub(super) async fn wait(
     runtime: &Runtime,
     thread: &ThreadRef,
     turn_id: &str,
-    timeout: Duration,
+    timeout: Option<Duration>,
     mut notify: impl FnMut(&Event),
 ) -> Report {
     let mut progress = Progress::default();
     let mut interrupt = std::pin::pin!(tokio::signal::ctrl_c());
+    let deadline = async {
+        match timeout {
+            Some(timeout) => tokio::time::sleep(timeout).await,
+            None => std::future::pending().await,
+        }
+    };
     let (status, error) = tokio::select! {
         biased;
         result = &mut interrupt => match result {
             Ok(()) => (Status::Detached, Some("was detached locally. Loop can continue running.".into())),
             Err(error) => (Status::Incomplete, Some(format!("could not listen for interruption: {error}"))),
         },
-        result = tokio::time::timeout(timeout, follow(runtime, thread, turn_id, &mut progress, &mut notify)) => match result {
-            Ok(Ok(Status::Canceled)) => (Status::Canceled, Some("was canceled.".into())),
-            Ok(Ok(Status::Failed)) => (Status::Failed, progress.error.take().map(|message| format!("failed: {message}"))),
-            Ok(Ok(Status::AwaitingApproval)) => (Status::AwaitingApproval, Some("is waiting for approval.".into())),
-            Ok(Ok(status)) => (status, None),
-            Ok(Err(error)) => (Status::Incomplete, Some(format!("could not be followed: {error:#}"))),
-            Err(_) => (Status::TimedOut, Some("did not finish before the wait timed out.".into())),
+        result = follow(runtime, thread, turn_id, &mut progress, &mut notify) => match result {
+            Ok(Status::Canceled) => (Status::Canceled, Some("was canceled.".into())),
+            Ok(Status::Failed) => (Status::Failed, progress.error.take().map(|message| format!("failed: {message}"))),
+            Ok(status) => (status, None),
+            Err(error) => (Status::Incomplete, Some(format!("could not be followed: {error:#}"))),
         },
+        () = deadline => (Status::TimedOut, Some("did not finish before the wait timed out.".into())),
+
     };
     Report {
         thread_id: thread.id,
@@ -237,11 +200,6 @@ pub(super) async fn wait(
         status,
         answer: progress.answer.unwrap_or_default(),
         error,
-        approvals: if status == Status::AwaitingApproval {
-            progress.approvals.into_values().collect()
-        } else {
-            Vec::new()
-        },
     }
 }
 
@@ -314,7 +272,7 @@ async fn catch_up(
             }
             if progress.cursor.as_deref() != Some(&event.id) {
                 notify(&event);
-                progress.observe(event)?;
+                progress.observe(event);
             }
         }
         if !full || progress.ended {
