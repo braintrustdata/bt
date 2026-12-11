@@ -1,5 +1,7 @@
 mod editor;
+mod markdown;
 mod render;
+mod transcript;
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Stdout};
@@ -10,8 +12,9 @@ use clap::ValueEnum;
 use crossterm::{
     cursor::Show,
     event::{
-        self, DisableBracketedPaste, EnableBracketedPaste, Event as TerminalEvent, KeyCode,
-        KeyEvent, KeyEventKind, KeyModifiers,
+        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        Event as TerminalEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent,
+        MouseEventKind,
     },
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
@@ -62,6 +65,7 @@ pub(super) async fn run(client: &ProjectLoop, mut args: ChatArgs) -> Result<()> 
             tokio::time::sleep(FRAME_INTERVAL).await;
         };
         match input {
+            TerminalEvent::Mouse(mouse) => chat.mouse(mouse),
             TerminalEvent::Paste(text) => chat
                 .editor
                 .insert(&terminal_text(&text.replace("\r\n", "\n"))),
@@ -94,7 +98,7 @@ pub(super) async fn run(client: &ProjectLoop, mut args: ChatArgs) -> Result<()> 
                         }
                     };
                     chat.editor.commit(&message);
-                    chat.scroll = 0;
+                    chat.transcript.follow();
                     chat.add(Entry::message(Role::User, message.clone()));
                     if thread.is_none() {
                         chat.status = "Opening a thread…".into();
@@ -228,7 +232,14 @@ async fn run_turn(
                 }
                 if let Some(event) = terminal_event()? {
                     dirty = true;
-                    let TerminalEvent::Key(key) = event else { continue };
+                    let key = match event {
+                        TerminalEvent::Mouse(mouse) => {
+                            chat.mouse(mouse);
+                            continue;
+                        }
+                        TerminalEvent::Key(key) => key,
+                        _ => continue,
+                    };
                     if key.kind == KeyEventKind::Release { continue; }
                     if is_exit(key) { return Ok(true); }
                     if chat.navigation(key) { continue; }
@@ -264,7 +275,7 @@ fn slash_command(settings: &mut Settings, chat: &mut Chat, line: &str) -> Result
     let value = value.trim();
     match (command, value) {
         ("/exit" | "/quit", "") => return Ok(true),
-        ("/help", "") => chat.notice("Chat commands", "/model MODEL  ·  /harness default|codex|pi  ·  /endpoint NAME|clear  ·  /settings  ·  /exit"),
+        ("/help", "") => chat.notice("Chat commands", "/model MODEL  ·  /harness default|codex|pi  ·  /endpoint NAME|clear  ·  /settings  ·  /exit\n\nScroll with the mouse wheel or PgUp/PgDn. Press Ctrl+End to follow live output."),
         ("/settings", "") => chat.notice("Settings", &format!("Harness {} · Model {} · Endpoint {}",
             settings.harness.wire().unwrap_or("default"),
             settings.model.as_deref().unwrap_or("unset"),
@@ -280,11 +291,19 @@ fn slash_command(settings: &mut Settings, chat: &mut Chat, line: &str) -> Result
 }
 
 fn terminal_event() -> Result<Option<TerminalEvent>> {
-    if event::poll(Duration::ZERO)? {
-        Ok(Some(event::read()?))
-    } else {
-        Ok(None)
+    // Mouse capture also reports motion. Drain it without scheduling a redraw for each event.
+    for _ in 0..32 {
+        if !event::poll(Duration::ZERO)? {
+            break;
+        }
+        let input = event::read()?;
+        if !matches!(input, TerminalEvent::Mouse(mouse)
+            if !matches!(mouse.kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown))
+        {
+            return Ok(Some(input));
+        }
     }
+    Ok(None)
 }
 
 fn is_exit(key: KeyEvent) -> bool {
@@ -302,7 +321,12 @@ impl TerminalGuard {
     fn enter() -> Result<Self> {
         enable_raw_mode().context("enable terminal raw mode")?;
         let guard = Self;
-        execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
+        execute!(
+            io::stdout(),
+            EnterAlternateScreen,
+            EnableBracketedPaste,
+            EnableMouseCapture
+        )?;
         Ok(guard)
     }
 }
@@ -311,6 +335,7 @@ impl Drop for TerminalGuard {
     fn drop(&mut self) {
         let _ = execute!(
             io::stdout(),
+            DisableMouseCapture,
             DisableBracketedPaste,
             LeaveAlternateScreen,
             Show
@@ -356,7 +381,7 @@ struct Chat {
     editor: editor::Editor,
     status: String,
     busy: bool,
-    scroll: usize,
+    transcript: transcript::Transcript,
     review_scroll: usize,
 }
 
@@ -380,7 +405,7 @@ impl Chat {
             editor: editor::Editor::default(),
             status: "Ready".into(),
             busy: false,
-            scroll: 0,
+            transcript: transcript::Transcript::default(),
             review_scroll: 0,
         }
     }
@@ -425,6 +450,7 @@ impl Chat {
                         }
                     };
                     self.entries[index].text.push_str(&terminal_text(chunk));
+                    self.transcript.invalidate(index);
                 }
             }
             "messages" => {
@@ -433,6 +459,7 @@ impl Chat {
                     if message.role == "assistant" {
                         if let Some(index) = self.stream.take() {
                             self.entries[index].text = text;
+                            self.transcript.invalidate(index);
                         } else {
                             self.add(Entry::message(Role::Loop, text));
                         }
@@ -469,6 +496,7 @@ impl Chat {
                     .and_then(|id| self.tools.remove(id))
                 {
                     self.entries[index].text = "Result received".into();
+                    self.transcript.invalidate(index);
                 }
             }
             "custom" if live => match event.custom_kind() {
@@ -503,6 +531,23 @@ impl Chat {
         }
     }
 
+    fn mouse(&mut self, mouse: MouseEvent) {
+        let up = match mouse.kind {
+            MouseEventKind::ScrollUp => true,
+            MouseEventKind::ScrollDown => false,
+            _ => return,
+        };
+        if self.review.is_some() {
+            self.review_scroll = if up {
+                self.review_scroll.saturating_sub(3)
+            } else {
+                self.review_scroll.saturating_add(3)
+            };
+        } else if self.transcript.contains(mouse.column, mouse.row) {
+            self.transcript.scroll(up, 3);
+        }
+    }
+
     fn navigation(&mut self, key: KeyEvent) -> bool {
         if self.review.is_some() {
             match key.code {
@@ -516,8 +561,11 @@ impl Chat {
             }
         } else {
             match key.code {
-                KeyCode::PageUp => self.scroll = self.scroll.saturating_add(12),
-                KeyCode::PageDown => self.scroll = self.scroll.saturating_sub(12),
+                KeyCode::PageUp => self.transcript.scroll(true, self.transcript.page_size()),
+                KeyCode::PageDown => self.transcript.scroll(false, self.transcript.page_size()),
+                KeyCode::End if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.transcript.follow()
+                }
                 _ => return false,
             }
         }

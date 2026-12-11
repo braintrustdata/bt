@@ -2,12 +2,12 @@ use ratatui::{
     layout::{Constraint, Layout, Position, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Padding, Paragraph},
+    widgets::{Block, Borders, Clear, Padding, Paragraph, Scrollbar, ScrollbarOrientation},
     Frame,
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use super::{Chat, Role};
+use super::Chat;
 use crate::loop_cmd::output::terminal_text;
 
 pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) {
@@ -67,69 +67,23 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
         header,
     );
 
-    let mut rows = Vec::new();
-    let width = usize::from(log.width.saturating_sub(6)).clamp(1, 112);
-    if chat.entries.is_empty() {
-        rows.push(Line::default());
-        rows.push(Line::from(Span::styled(
-            "   Ask Loop about this project",
-            accent,
-        )));
+    let rows = if chat.entries.is_empty() {
+        vec![
+            Line::default(),
+            Line::from(Span::styled("   Ask Loop about this project", accent)),
+        ]
     } else {
-        for entry in &chat.entries {
-            let color = match entry.role {
-                Role::User => Color::LightBlue,
-                Role::Loop => Color::LightGreen,
-                Role::Tool => Color::LightYellow,
-                Role::Notice => Color::Gray,
-            };
-            let style = tone(color);
-            let marker = match entry.role {
-                Role::User => " ▌ ",
-                Role::Loop => " ● ",
-                Role::Tool => " ◇ ",
-                Role::Notice => " · ",
-            };
-            rows.push(Line::default());
-            for title in wrap_body(&entry.title, width) {
-                rows.push(Line::from(vec![
-                    Span::styled(marker, style),
-                    Span::styled(title, style.add_modifier(Modifier::BOLD)),
-                ]));
-            }
-            for text in wrap_body(&entry.text, width) {
-                let body = if entry.role == Role::Tool {
-                    muted
-                } else {
-                    Style::default()
-                };
-                rows.push(Line::from(vec![
-                    Span::styled(
-                        if entry.role == Role::User {
-                            " ▏ "
-                        } else {
-                            "   "
-                        },
-                        style,
-                    ),
-                    Span::styled(text, body),
-                ]));
-            }
-        }
+        chat.transcript.visible(&chat.entries, log)
+    };
+    frame.render_widget(Paragraph::new(rows), log);
+    if let Some(mut state) = chat.transcript.scrollbar() {
+        let bar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .begin_symbol(None)
+            .end_symbol(None)
+            .track_style(rail)
+            .thumb_style(muted);
+        frame.render_stateful_widget(bar, log, &mut state);
     }
-    let height = usize::from(log.height);
-    let bottom = rows.len().saturating_sub(height);
-    chat.scroll = chat.scroll.min(bottom);
-    let offset = bottom.saturating_sub(chat.scroll);
-    frame.render_widget(
-        Paragraph::new(
-            rows.into_iter()
-                .skip(offset)
-                .take(height)
-                .collect::<Vec<_>>(),
-        ),
-        log,
-    );
 
     let pending = chat.pending.len();
     let state = if pending > 0 {
@@ -164,11 +118,11 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
         composer,
     );
     let shortcuts = if pending > 0 {
-        "  Ctrl+R  review action    PgUp/PgDn  scroll    Ctrl+C  exit"
+        "  Ctrl+R  review action    Wheel/PgUp/PgDn  scroll    Ctrl+C  exit"
     } else if chat.busy {
-        "  PgUp/PgDn  scroll    Ctrl+C  detach and exit"
+        "  Wheel/PgUp/PgDn  scroll    Ctrl+C  detach and exit"
     } else {
-        "  Enter  send    Alt+Enter  newline    PgUp/PgDn  scroll    /help"
+        "  Enter  send    Alt+Enter  newline    Wheel/PgUp/PgDn  scroll    /help"
     };
     frame.render_widget(Paragraph::new(Span::styled(shortcuts, muted)), footer);
 
@@ -240,7 +194,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
     }
 }
 
-fn tone(color: Color) -> Style {
+pub(super) fn tone(color: Color) -> Style {
     if dialoguer::console::colors_enabled() {
         Style::default().fg(color)
     } else {
@@ -254,7 +208,7 @@ fn wrap_editor(text: &str, width: usize) -> Vec<String> {
         .collect()
 }
 
-fn wrap_body(text: &str, width: usize) -> Vec<String> {
+pub(super) fn wrap_body(text: &str, width: usize) -> Vec<String> {
     text.split('\n')
         .flat_map(|line| wrap(line, width.max(1), true))
         .collect()
@@ -294,11 +248,11 @@ fn wrap(mut line: &str, width: usize, words: bool) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
     use ratatui::{backend::TestBackend, Terminal};
     use serde_json::json;
 
-    use crate::loop_cmd::chat::{Entry, ReviewAction};
+    use crate::loop_cmd::chat::{Entry, ReviewAction, Role};
     use crate::loop_cmd::runtime::Event;
 
     fn draw_chat(chat: &mut Chat, width: u16, height: u16) -> String {
@@ -358,6 +312,28 @@ mod tests {
         assert!(view.contains("◇ Tool  check_traces"));
         assert!(view.contains("Result received"));
         assert!(!view.contains("raw payload"));
+    }
+
+    #[test]
+    fn wheel_scrolls_the_transcript_and_control_end_returns_to_live_output() {
+        let mut chat = Chat::new("test-project".into());
+        for index in 0..20 {
+            chat.add(Entry::message(Role::Loop, format!("Reply {index}")));
+        }
+        let wheel = |row| MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 5,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        let tail = draw_chat(&mut chat, 80, 15);
+        assert!(tail.contains("Reply 19"));
+        chat.mouse(wheel(13));
+        assert_eq!(draw_chat(&mut chat, 80, 15), tail);
+        chat.mouse(wheel(5));
+        assert!(!draw_chat(&mut chat, 80, 15).contains("Reply 19"));
+        assert!(chat.navigation(KeyEvent::new(KeyCode::End, KeyModifiers::CONTROL)));
+        assert_eq!(draw_chat(&mut chat, 80, 15), tail);
     }
 
     #[test]
