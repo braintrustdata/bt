@@ -78,7 +78,7 @@ jobs:
         run: cargo test --locked --bin bt
       - name: Run integration tests
         run: |
-          cargo test --locked --test ai_providers --test cli --test custom_ca --test datasets --test setup_cli --test self_update --test sync
+          cargo test --locked --test ai_providers --test cli --test custom_ca --test datasets --test loop_cli --test setup_cli --test self_update --test sync
           node --test scripts/custom-views-preview.test.mjs
 
   windows-auth-tests:

@@ -1,0 +1,545 @@
+use std::io::Write as _;
+use std::net::TcpListener;
+use std::process::{Command, Output, Stdio};
+use std::sync::{Condvar, Mutex};
+
+use actix_web::{web, App, HttpRequest, HttpResponse, HttpServer};
+use serde_json::{json, Value};
+
+const PROJECT: &str = "00000000-0000-4000-8000-000000000001";
+const ORG: &str = "00000000-0000-4000-8000-000000000002";
+const AGENT: &str = "00000000-0000-4000-8000-000000000003";
+const THREAD: &str = "00000000-0000-4000-8000-000000000004";
+const TURN: &str = "00000000-0000-4000-8000-000000000005";
+const SESSION: &str = "00000000-0000-4000-8000-000000000006";
+const MISSING: &str = "00000000-0000-4000-8000-000000000007";
+
+#[derive(Clone, Copy)]
+enum Scenario {
+    Reconnect,
+    Fails,
+    Approval,
+    Canceled,
+    Timeout,
+    Rejected,
+}
+
+struct Fixture {
+    scenario: Scenario,
+    base_url: String,
+    requests: Mutex<Vec<(String, String, Value)>>,
+    observed: Condvar,
+}
+
+fn thread() -> Value {
+    json!({"id": THREAD, "name": "Test thread", "slug": "test-thread", "latest_event_id": "before-turn"})
+}
+
+fn event(id: &str, data: Value) -> Value {
+    json!({
+        "id": id,
+        "thread_id": THREAD,
+        "turn_id": TURN,
+        "session_id": SESSION,
+        "created_at": "2026-01-01T00:00:00Z",
+        "data": data,
+    })
+}
+
+fn message(id: &str, role: &str, text: &str) -> Value {
+    event(
+        id,
+        json!({"type": "messages", "messages": [{"role": role, "content": text}]}),
+    )
+}
+
+fn page(events: Vec<Value>) -> HttpResponse {
+    HttpResponse::Ok()
+        .json(json!({"cursor": events.last().map(|event| &event["id"]), "events": events}))
+}
+
+async fn serve(req: HttpRequest, bytes: web::Bytes, fixture: web::Data<Fixture>) -> HttpResponse {
+    let method = req.method().as_str();
+    let path = req.path();
+    let query = req.query_string();
+    if path == "/api/apikey/login" {
+        return HttpResponse::Ok().json(json!({
+            "org_info": [{"id": ORG, "name": "test-org", "api_url": fixture.base_url}]
+        }));
+    }
+    if path == "/v1/project" {
+        return HttpResponse::Ok().json(json!({
+            "objects": [{"id": PROJECT, "name": "test-project", "org_id": ORG}]
+        }));
+    }
+    assert_eq!(
+        req.headers().get("authorization").unwrap(),
+        "Bearer test-api-key"
+    );
+    let data = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).expect("JSON request")
+    };
+    let mut requests = fixture.requests.lock().expect("requests");
+    requests.push((method.into(), req.uri().to_string(), data.clone()));
+    fixture.observed.notify_all();
+    let agent = json!({"id": AGENT, "name": "Loop", "slug": "loop-chat"});
+    let threads = format!("/loop/runtime/agent/{AGENT}/thread");
+    let thread_path = format!("{threads}/{THREAD}");
+    let turn_path = format!("{thread_path}/turn/{TURN}");
+
+    if path == "/loop/runtime/agent" && method == "GET" {
+        assert_eq!(query, format!("project_id={PROJECT}&slug=loop-chat"));
+        return HttpResponse::Ok().json(json!({"agents": [agent]}));
+    }
+    if path == threads && method == "GET" {
+        return if query.contains("cursor=next-list-page") {
+            HttpResponse::Ok().json(json!({"agent": agent, "threads": [], "next_cursor": null}))
+        } else {
+            HttpResponse::Ok().json(
+                json!({"agent": agent, "threads": [thread()], "next_cursor": "next-list-page"}),
+            )
+        };
+    }
+    if path == threads && method == "POST" {
+        assert_eq!(
+            data,
+            json!({"thread_name": "Smoke thread", "visibility": "owner", "model": "test-model"})
+        );
+        return HttpResponse::Ok()
+            .json(json!({"agent": agent, "thread": thread(), "harness": "codex"}));
+    }
+    if path == format!("{threads}/{MISSING}/turn") && method == "POST" {
+        return HttpResponse::NotFound().body("thread not found");
+    }
+    if path == format!("{thread_path}/turn") && method == "POST" {
+        if matches!(fixture.scenario, Scenario::Rejected) {
+            return HttpResponse::Forbidden().body("Loop disabled");
+        }
+        assert_eq!(data["origin_channel"], "api");
+        assert_eq!(data["input"][0]["role"], "user");
+        assert_eq!(data["model"], "test-model");
+        assert!(data.get("harness").is_none());
+        assert!(data.get("parent").is_none());
+        return HttpResponse::Accepted().json(json!({
+            "agent": agent, "thread": thread(),
+            "turn": {"id": TURN, "session_id": SESSION}, "harness": "codex",
+        }));
+    }
+    let end = event("event-3", json!({"type": "turn_ended"}));
+    if path == format!("{thread_path}/event") && method == "GET" {
+        if query.contains("direction=desc") {
+            return if query.contains("after=older") {
+                page(vec![message("oldest", "user", "Earlier question")])
+            } else {
+                page(vec![
+                    message("newest", "assistant", "Recent answer"),
+                    message("older", "user", "Recent question"),
+                ])
+            };
+        }
+        assert!(query.contains(&format!("turn_id={TURN}")));
+        if query.contains("after=event-3") {
+            return page(vec![]);
+        }
+        return match fixture.scenario {
+            Scenario::Reconnect if query.contains("after=event-1") => {
+                if requests
+                    .iter()
+                    .filter(|(_, uri, _)| uri.contains("/event/watch"))
+                    .count()
+                    >= 2
+                {
+                    page(vec![
+                        message("event-2", "assistant", "Complete answer"),
+                        end,
+                    ])
+                } else {
+                    page(vec![])
+                }
+            }
+            Scenario::Reconnect => page(vec![message("event-1", "user", "Synthetic prompt")]),
+            Scenario::Fails => page(vec![
+                event(
+                    "event-2",
+                    json!({"type": "error", "message": "test failure"}),
+                ),
+                end,
+            ]),
+            Scenario::Approval => {
+                let approval = event(
+                    "event-1",
+                    json!({
+                        "type": "custom", "event_type": "agent_runtime.approval_requested",
+                        "payload": {"approval_id": "test-approval", "tool_name": "test-tool",
+                                    "message": "Review the test operation", "request": {"secret": "omit-this"}},
+                    }),
+                );
+                if requests
+                    .iter()
+                    .any(|(_, uri, _)| uri.ends_with("/approval-response"))
+                {
+                    page(vec![
+                        approval,
+                        event(
+                            "event-2",
+                            json!({
+                                "type": "custom", "event_type": "agent_runtime.approval_response",
+                                "payload": {"approval_id": "test-approval", "approved": false},
+                            }),
+                        ),
+                        end,
+                    ])
+                } else {
+                    page(vec![approval])
+                }
+            }
+            Scenario::Canceled => page(vec![
+                event(
+                    "event-1",
+                    json!({"type": "custom", "event_type": "agent_runtime.turn_canceled", "payload": null}),
+                ),
+                event("event-2", json!({"type": "error", "message": "canceled"})),
+                end,
+            ]),
+            Scenario::Timeout | Scenario::Rejected => page(vec![]),
+        };
+    }
+    if path == format!("{thread_path}/event/watch") && method == "GET" {
+        let mut response = HttpResponse::Ok();
+        response.content_type("text/event-stream; charset=utf-8");
+        if matches!(fixture.scenario, Scenario::Reconnect) {
+            assert_eq!(query, "after=event-1");
+            if requests
+                .iter()
+                .filter(|(_, uri, _)| uri.contains("/event/watch"))
+                .count()
+                >= 2
+            {
+                return response.body(format!(
+                    "event: exo_event\r\ndata: {}\r\n\r\n",
+                    message("event-2", "assistant", "Complete answer")
+                ));
+            }
+        }
+        return response.body(": disconnected\n\n");
+    }
+    if path == format!("{turn_path}/approval-response") && method == "POST" {
+        assert_eq!(
+            data,
+            json!({"session_id": SESSION, "approval_id": "test-approval", "approved": false})
+        );
+        return HttpResponse::Accepted().json(json!({"event_id": "event-2"}));
+    }
+    if path == format!("{turn_path}/cancel") && method == "POST" {
+        return HttpResponse::Accepted().json(json!({"canceled_active_turn": true}));
+    }
+    HttpResponse::NotFound().body("unexpected fixture route")
+}
+
+fn with_fixture(scenario: Scenario, run: impl FnOnce(&FixtureRunner) + Send + 'static) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind fixture");
+    let base_url = format!("http://{}", listener.local_addr().expect("fixture address"));
+    let fixture = web::Data::new(Fixture {
+        scenario,
+        base_url,
+        requests: Mutex::new(Vec::new()),
+        observed: Condvar::new(),
+    });
+    let server_state = fixture.clone();
+    let system = actix_web::rt::System::new();
+    system.block_on(async {
+        let server = HttpServer::new(move || {
+            App::new()
+                .app_data(server_state.clone())
+                .default_service(web::to(serve))
+        })
+        .workers(1)
+        .listen(listener)
+        .expect("listen")
+        .run();
+        let handle = server.handle();
+        actix_web::rt::spawn(server);
+        let result = tokio::task::spawn_blocking(move || {
+            let runner = FixtureRunner {
+                fixture,
+                config: tempfile::tempdir().expect("config"),
+            };
+            run(&runner);
+        })
+        .await;
+        handle.stop(false).await;
+        result.expect("fixture assertions");
+    });
+}
+
+struct FixtureRunner {
+    fixture: web::Data<Fixture>,
+    config: tempfile::TempDir,
+}
+
+impl FixtureRunner {
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_bt"));
+        command
+            .current_dir(self.config.path())
+            .env_remove("BRAINTRUST_PROFILE")
+            .env_remove("BRAINTRUST_DEFAULT_PROJECT")
+            .env_remove("BRAINTRUST_LOOP_HARNESS")
+            .env("BRAINTRUST_LOOP_MODEL", "test-model")
+            .env_remove("BRAINTRUST_LOOP_ENDPOINT")
+            .env("XDG_CONFIG_HOME", self.config.path())
+            .env("APPDATA", self.config.path())
+            .env("BRAINTRUST_API_KEY", "test-api-key")
+            .env("BRAINTRUST_API_URL", &self.fixture.base_url)
+            .env("BRAINTRUST_APP_URL", &self.fixture.base_url)
+            .env("BRAINTRUST_ORG_NAME", "test-org")
+            .args(["loop", "--project", "test-project", "--no-input", "--json"])
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    }
+
+    fn run(&self, args: &[&str], stdin: Option<&str>) -> Output {
+        let mut command = self.command(args);
+        let mut child = command.spawn().expect("spawn bt");
+        if let Some(stdin) = stdin {
+            child
+                .stdin
+                .take()
+                .expect("stdin")
+                .write_all(stdin.as_bytes())
+                .expect("write stdin");
+        }
+        child.wait_with_output().expect("bt")
+    }
+
+    fn request_count(&self, method: &str, suffix: &str) -> usize {
+        self.fixture
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(verb, uri, _)| {
+                verb == method && uri.split('?').next().unwrap().ends_with(suffix)
+            })
+            .count()
+    }
+}
+
+fn result(output: Output, success: bool) -> Value {
+    assert_eq!(
+        output.status.success(),
+        success,
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).expect("one JSON result")
+}
+
+#[test]
+fn list_history_and_send_use_canonical_thread_routes() {
+    with_fixture(Scenario::Reconnect, |fixture| {
+        let list = result(fixture.run(&["list"], None), true);
+        assert_eq!(list["threads"][0]["id"], THREAD);
+        let next = list["next_cursor"].as_str().unwrap();
+        assert_eq!(
+            result(fixture.run(&["list", "--cursor", next], None), true)["threads"],
+            json!([])
+        );
+        let view = result(fixture.run(&["view", THREAD, "--limit", "2"], None), true);
+        assert_eq!(view["messages"][1]["text"], "Recent answer");
+        let cursor = view["next_cursor"].as_str().unwrap();
+        assert_eq!(
+            result(
+                fixture.run(&["view", THREAD, "--cursor", cursor], None),
+                true
+            )["messages"][0]["text"],
+            "Earlier question"
+        );
+
+        let report = result(
+            fixture.run(
+                &[
+                    "send",
+                    "--thread-name",
+                    "Smoke thread",
+                    "--message-file",
+                    "-",
+                    "--timeout",
+                    "4s",
+                ],
+                Some("Synthetic prompt\nsecond line\n"),
+            ),
+            true,
+        );
+        assert_eq!(
+            report,
+            json!({"thread_id": THREAD, "turn_id": TURN, "status": "completed", "answer": "Complete answer"})
+        );
+        assert_eq!(fixture.request_count("POST", "/thread"), 1);
+        assert_eq!(fixture.request_count("POST", "/turn"), 1);
+        assert_eq!(fixture.request_count("GET", "/event/watch"), 2);
+        let requests = fixture.fixture.requests.lock().unwrap();
+        let (_, _, turn) = requests
+            .iter()
+            .find(|(method, uri, _)| method == "POST" && uri.ends_with("/turn"))
+            .unwrap();
+        assert_eq!(
+            turn["input"][0]["content"],
+            "Synthetic prompt\nsecond line\n"
+        );
+    });
+}
+
+#[test]
+fn exact_resume_does_not_create_a_thread_and_failed_turn_exits_nonzero() {
+    with_fixture(Scenario::Fails, |fixture| {
+        result(
+            fixture.run(
+                &["send", "--thread", MISSING, "test", "--timeout", "2s"],
+                None,
+            ),
+            false,
+        );
+        let report = result(
+            fixture.run(
+                &["send", "--thread", THREAD, "test", "--timeout", "2s"],
+                None,
+            ),
+            false,
+        );
+        assert_eq!(report["thread_id"], THREAD);
+        assert_eq!(report["turn_id"], TURN);
+        assert_eq!(report["status"], "failed");
+        assert!(report["error"].as_str().unwrap().contains("test failure"));
+        assert_eq!(fixture.request_count("POST", "/thread"), 0);
+    });
+}
+
+#[test]
+fn approval_exits_with_handles_and_an_explicit_decision_can_resume_the_turn() {
+    with_fixture(Scenario::Approval, |fixture| {
+        let report = result(
+            fixture.run(&["send", "--thread", THREAD, "test"], None),
+            false,
+        );
+        assert_eq!(report["status"], "awaiting_approval");
+        let approval = &report["approvals"][0];
+        assert_eq!(approval["session_id"], SESSION);
+        assert_eq!(approval["approval_id"], "test-approval");
+        assert!(approval.get("request").is_none());
+        assert_eq!(fixture.request_count("POST", "/approval-response"), 0);
+        result(
+            fixture.run(
+                &[
+                    "approve",
+                    THREAD,
+                    TURN,
+                    "deny",
+                    "--session",
+                    SESSION,
+                    "--approval",
+                    "test-approval",
+                ],
+                None,
+            ),
+            true,
+        );
+        let report = result(
+            fixture.run(&["wait", THREAD, TURN, "--timeout", "2s"], None),
+            true,
+        );
+        assert_eq!(report["status"], "completed");
+        assert_eq!(fixture.request_count("POST", "/turn"), 1);
+    });
+}
+
+#[test]
+fn cancel_and_timeout_preserve_the_distinction_between_remote_and_local_state() {
+    with_fixture(Scenario::Canceled, |fixture| {
+        let acknowledgment = result(fixture.run(&["cancel", THREAD, TURN], None), true);
+        assert_eq!(acknowledgment["canceled_active_turn"], true);
+        let report = result(fixture.run(&["wait", THREAD, TURN], None), false);
+        assert_eq!(report["status"], "canceled");
+    });
+    with_fixture(Scenario::Timeout, |fixture| {
+        let report = result(
+            fixture.run(
+                &["send", "--thread", THREAD, "test", "--timeout", "1s"],
+                None,
+            ),
+            false,
+        );
+        assert_eq!(report["status"], "timed_out");
+        assert_eq!(report["turn_id"], TURN);
+        assert_eq!(report["answer"], "");
+        assert_eq!(fixture.request_count("POST", "/turn"), 1);
+        assert_eq!(fixture.request_count("POST", "/cancel"), 0);
+    });
+}
+
+#[test]
+fn rejected_submission_exits_before_watching() {
+    with_fixture(Scenario::Rejected, |fixture| {
+        let report = result(
+            fixture.run(&["send", "--thread", THREAD, "test"], None),
+            false,
+        );
+        assert!(report.get("turn_id").is_none());
+        assert_eq!(fixture.request_count("GET", "/event/watch"), 0);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn ctrl_c_detaches_without_canceling_the_accepted_turn() {
+    with_fixture(Scenario::Timeout, |runner| {
+        let child = runner
+            .command(&["send", "--thread", THREAD, "test", "--timeout", "10s"])
+            .spawn()
+            .expect("spawn bt");
+        let requests = runner.fixture.requests.lock().expect("requests");
+        let (requests, waited) = runner
+            .fixture
+            .observed
+            .wait_timeout_while(requests, std::time::Duration::from_secs(5), |requests| {
+                !requests
+                    .iter()
+                    .any(|(_, uri, _)| uri.contains("/event/watch"))
+            })
+            .expect("watch readiness");
+        drop(requests);
+        assert!(!waited.timed_out(), "wait never opened the event stream");
+        assert!(Command::new("kill")
+            .args(["-INT", &child.id().to_string()])
+            .status()
+            .expect("signal bt")
+            .success());
+        let report = result(child.wait_with_output().expect("bt"), false);
+        assert_eq!(report["status"], "detached");
+        assert_eq!(report["turn_id"], TURN);
+        assert_eq!(runner.request_count("POST", "/cancel"), 0);
+    });
+}
+
+#[test]
+fn missing_model_fails_before_creating_a_thread() {
+    with_fixture(Scenario::Rejected, |runner| {
+        let output = runner
+            .command(&["send", "test"])
+            .env_remove("BRAINTRUST_LOOP_MODEL")
+            .output()
+            .expect("bt");
+        let error = result(output, false);
+        assert!(error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--model"));
+        assert_eq!(runner.request_count("POST", "/thread"), 0);
+    });
+}
