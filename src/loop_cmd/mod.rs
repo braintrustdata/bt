@@ -1,3 +1,4 @@
+mod chat;
 mod output;
 mod runtime;
 mod trace;
@@ -9,18 +10,17 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use clap::{Args, FromArgMatches, Subcommand, ValueEnum};
-use dialoguer::console::style;
 use serde_json::json;
 use uuid::Uuid;
 
 use crate::args::BaseArgs;
 use crate::project_context::{resolve_project_command_context_with_auth_mode, ProjectContext};
-use crate::ui::{is_interactive, is_quiet, with_spinner, LinePrompt};
+use crate::ui::{is_interactive, with_spinner};
 use crate::utils::parse_duration_to_seconds;
 
 use self::output::History;
 use self::runtime::{
-    Agent, ApprovalResponse, EventQuery, Runtime, Selection, SubmitTurn, ThreadRef, UserMessage,
+    Agent, EventQuery, Runtime, Selection, Submission, SubmitTurn, ThreadRef, UserMessage,
 };
 use self::trace::TraceParentState;
 
@@ -36,7 +36,7 @@ Examples:
   bt loop send --thread THREAD_ID --message-file - --model MODEL_ID --no-input --json
 
 Commands operate on the selected project's Loop threads.
-Ctrl-C while waiting detaches locally. Use 'bt loop cancel' to cancel a remote turn.")]
+Ctrl-C closes the local session. Active turns continue in Loop.")]
 pub struct LoopArgs {
     /// Override the runtime URL. The selected Braintrust credential is sent to this URL.
     #[arg(long, global = true)]
@@ -56,12 +56,6 @@ enum Command {
     View(ViewArgs),
     /// Send a message and wait for the turn to finish
     Send(SendArgs),
-    /// Reattach to a turn using the IDs from send or chat
-    Wait(WaitArgs),
-    /// Request cancellation of a turn running in Loop
-    Cancel(TurnArgs),
-    /// Approve or deny a pending action on a turn
-    Approve(ApproveArgs),
 }
 
 #[derive(Debug, Args)]
@@ -124,54 +118,10 @@ struct SendArgs {
 }
 
 #[derive(Debug, Args)]
-struct WaitArgs {
-    #[command(flatten)]
-    ids: TurnArgs,
-
-    #[command(flatten)]
-    wait: WaitOptions,
-}
-
-#[derive(Debug, Args)]
-struct TurnArgs {
-    /// Full Loop thread ID
-    #[arg(value_name = "THREAD_ID")]
-    thread: Uuid,
-
-    /// Turn ID printed by send or chat
-    #[arg(value_name = "TURN_ID", value_parser = parse_id)]
-    turn: String,
-}
-
-#[derive(Debug, Args)]
-struct ApproveArgs {
-    #[command(flatten)]
-    ids: TurnArgs,
-
-    /// Decision for this specific request
-    #[arg(value_enum)]
-    decision: Decision,
-
-    /// Session ID from the pending approval
-    #[arg(long)]
-    session: String,
-
-    /// Approval ID from the pending approval
-    #[arg(long)]
-    approval: String,
-}
-
-#[derive(Debug, Clone, Copy, ValueEnum)]
-enum Decision {
-    Approve,
-    Deny,
-}
-
-#[derive(Debug, Args)]
 struct WaitOptions {
     /// Stop waiting after this duration. The remote turn can continue running
-    #[arg(long, default_value = "5m", value_parser = parse_timeout)]
-    timeout: Duration,
+    #[arg(long, value_parser = parse_timeout)]
+    timeout: Option<Duration>,
 }
 
 fn parse_timeout(value: &str) -> Result<Duration, String> {
@@ -181,17 +131,6 @@ fn parse_timeout(value: &str) -> Result<Duration, String> {
         return Err("timeout must be greater than zero and at most 24h".into());
     }
     Ok(duration)
-}
-
-fn parse_id(value: &str) -> Result<String, String> {
-    if value.is_empty()
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-    {
-        return Err("expected a Loop turn ID".into());
-    }
-    Ok(value.into())
 }
 
 #[derive(Debug, Args)]
@@ -252,7 +191,7 @@ impl Harness {
     }
 }
 
-pub async fn run(base: BaseArgs, args: LoopArgs) -> Result<()> {
+pub async fn run(mut base: BaseArgs, args: LoopArgs) -> Result<()> {
     let command = match args.command {
         Some(command) => command,
         None => {
@@ -261,7 +200,9 @@ pub async fn run(base: BaseArgs, args: LoopArgs) -> Result<()> {
             Command::Chat(ChatArgs::from_arg_matches(&matches)?)
         }
     };
-    if matches!(command, Command::Chat(_)) && (base.json || !is_interactive()) {
+    if matches!(command, Command::Chat(_))
+        && (base.json || !is_interactive() || !io::stdout().is_terminal())
+    {
         bail!(
             "interactive chat requires a terminal. Use: bt loop send \"message\" --no-input --json"
         );
@@ -269,14 +210,13 @@ pub async fn run(base: BaseArgs, args: LoopArgs) -> Result<()> {
     let message = match &command {
         Command::Send(args) => {
             args.settings.selection()?;
+            base.no_input = true;
+            crate::ui::set_no_input(true);
             Some(read_message(args)?)
         }
         _ => None,
     };
-    let read_only = matches!(
-        command,
-        Command::List(_) | Command::View(_) | Command::Wait(_)
-    );
+    let read_only = matches!(command, Command::List(_) | Command::View(_));
     let ctx = resolve_project_command_context_with_auth_mode(&base, read_only).await?;
     let runtime = Runtime::new(&ctx.client, args.runtime_url.as_deref())?;
     let agent = with_spinner("Resolving Loop project...", runtime.agent(ctx.project.id)).await?;
@@ -287,7 +227,7 @@ pub async fn run(base: BaseArgs, args: LoopArgs) -> Result<()> {
         structured: base.json,
     };
     match command {
-        Command::Chat(args) => client.chat(args).await,
+        Command::Chat(args) => chat::run(&client, args).await,
         Command::List(args) => {
             let page = client
                 .runtime
@@ -299,49 +239,12 @@ pub async fn run(base: BaseArgs, args: LoopArgs) -> Result<()> {
             let history = client
                 .history(args.thread, args.page.limit, args.page.cursor.as_deref())
                 .await?;
-            output::history(&history, &client.ctx.project.name, base.json, false)
+            output::history(&history, &client.ctx.project.name, base.json)
         }
         Command::Send(args) => {
             client
                 .send(args, message.as_deref().context("missing Loop message")?)
                 .await
-        }
-        Command::Wait(args) => {
-            client
-                .wait(
-                    client.thread(args.ids.thread),
-                    &args.ids.turn,
-                    args.wait.timeout,
-                    false,
-                )
-                .await
-        }
-        Command::Cancel(args) => client.cancel(client.thread(args.thread), &args.turn).await,
-        Command::Approve(args) => {
-            let approved = matches!(args.decision, Decision::Approve);
-            let result = client
-                .runtime
-                .approve(
-                    &client.thread(args.ids.thread),
-                    &args.ids.turn,
-                    &ApprovalResponse {
-                        session_id: &args.session,
-                        approval_id: &args.approval,
-                        approved,
-                    },
-                )
-                .await?;
-            if base.json {
-                output::json(&result)
-            } else {
-                eprintln!(
-                    "Decision recorded. Follow the turn with: bt loop wait {} {} --project {}",
-                    args.ids.thread,
-                    args.ids.turn,
-                    output::quote_arg(&client.ctx.project.name),
-                );
-                Ok(())
-            }
         }
     }
 }
@@ -421,26 +324,45 @@ impl ProjectLoop {
                     .id
             }
         };
-        self.send_turn(
-            self.thread(id),
-            message,
-            settings,
-            &mut trace,
+        let thread = self.thread(id);
+        let submission = self.submit(thread, message, settings, &mut trace).await?;
+        let thread = self.thread(submission.thread.id);
+        let dashboard = self.dashboard(thread.id);
+        output::accepted(thread.id, &submission.turn.id, self.structured);
+        let report = turn::wait(
+            &self.runtime,
+            &thread,
+            &submission.turn.id,
             args.wait.timeout,
-            false,
+            |event| {
+                if event.custom_kind() == Some("agent_runtime.approval_requested") {
+                    eprintln!("Loop is waiting for human review. Open {dashboard}");
+                }
+            },
         )
-        .await
+        .await;
+        if report.status.terminal() {
+            trace.update_turn_end(&self.ctx.client).await;
+        }
+        output::result(report, dashboard, self.structured)
     }
 
-    async fn send_turn(
+    fn dashboard(&self, thread: Uuid) -> String {
+        format!(
+            "{}/app/{}/p/{}/loop/{thread}",
+            self.ctx.app_public_url.trim_end_matches('/'),
+            urlencoding::encode(self.ctx.client.org_name()),
+            urlencoding::encode(&self.ctx.project.name),
+        )
+    }
+
+    async fn submit(
         &self,
         thread: ThreadRef,
         message: &str,
         settings: Selection<'_>,
         trace: &mut TraceParentState,
-        timeout: Duration,
-        interactive: bool,
-    ) -> Result<()> {
+    ) -> Result<Submission> {
         let input = [UserMessage {
             role: "user",
             content: message,
@@ -459,176 +381,12 @@ impl ProjectLoop {
                 },
             )
             .await;
-        let submission = match submission {
-            Ok(submission) => submission,
+        match submission {
+            Ok(submission) => Ok(submission),
             Err(error) => {
                 trace.update_turn_end(&self.ctx.client).await;
-                return Err(error.context(format!("Loop thread {}", thread.id)));
-            }
-        };
-        let thread = self.thread(submission.thread.id);
-        let report = self
-            .follow(thread, &submission.turn.id, timeout, interactive)
-            .await;
-        if report.status.terminal() {
-            trace.update_turn_end(&self.ctx.client).await;
-        }
-        output::result(report, &self.ctx.project.name, self.structured, interactive)
-    }
-
-    async fn follow(
-        &self,
-        thread: ThreadRef,
-        turn_id: &str,
-        timeout: Duration,
-        interactive: bool,
-    ) -> turn::Report {
-        output::accepted(thread.id, turn_id, self.structured);
-        if interactive {
-            let mut transcript = output::Transcript::default();
-            let report = turn::wait(&self.runtime, &thread, turn_id, timeout, |event| {
-                transcript.event(event)
-            })
-            .await;
-            transcript.finish();
-            report
-        } else {
-            with_spinner(
-                "Waiting for Loop...",
-                turn::wait(&self.runtime, &thread, turn_id, timeout, |_| {}),
-            )
-            .await
-        }
-    }
-
-    async fn wait(
-        &self,
-        thread: ThreadRef,
-        turn_id: &str,
-        timeout: Duration,
-        interactive: bool,
-    ) -> Result<()> {
-        let report = self.follow(thread, turn_id, timeout, interactive).await;
-        output::result(report, &self.ctx.project.name, self.structured, interactive)
-    }
-
-    async fn cancel(&self, thread: ThreadRef, turn_id: &str) -> Result<()> {
-        let result = self.runtime.cancel(&thread, turn_id).await?;
-        if self.structured {
-            output::json(&result)
-        } else {
-            let message = if result.canceled_active_turn {
-                "Cancellation requested."
-            } else {
-                "The runtime found no active turn to cancel."
-            };
-            eprintln!("{message}");
-            Ok(())
-        }
-    }
-
-    async fn chat(&self, mut args: ChatArgs) -> Result<()> {
-        let mut trace = TraceParentState::new(args.settings.trace_parent.as_deref())?;
-        if !is_quiet() {
-            eprintln!(
-                "Loop project {}. Type /help for commands.",
-                output::terminal_text(&self.ctx.project.name)
-            );
-            if args.settings.model.is_none() {
-                eprintln!("Choose a Loop model with /model MODEL_ID.");
+                Err(error.context(format!("Loop thread {}", thread.id)))
             }
         }
-        let mut thread = args.thread.map(|id| self.thread(id));
-        let mut history = Vec::new();
-        if let Some(thread) = thread {
-            eprintln!("Loop thread {}", thread.id);
-            let page = self.history(thread.id, 50, None).await?;
-            output::history(&page, &self.ctx.project.name, false, true)?;
-            history = page
-                .messages
-                .into_iter()
-                .filter(|message| message.role == "user")
-                .map(|message| output::terminal_text(&message.text).replace(['\n', '\t'], " "))
-                .collect();
-        }
-        let mut editor = LinePrompt::new(history);
-        let prompt = style("You: ").bold().to_string();
-        while let Some(input) = editor.read_line(&prompt, "You: ".len())? {
-            let message = input.trim();
-            if message.is_empty() {
-                continue;
-            }
-            let result = if message.starts_with('/') {
-                self.chat_command(thread, &mut args, message).await
-            } else {
-                editor.add_history(message);
-                self.chat_message(&mut thread, &args, message, &mut trace)
-                    .await
-                    .map(|()| true)
-            };
-            match result {
-                Ok(true) => {}
-                Ok(false) => break,
-                Err(error) => eprintln!("error: {}", output::terminal_text(&format!("{error:#}"))),
-            }
-        }
-        Ok(())
-    }
-
-    async fn chat_message(
-        &self,
-        thread: &mut Option<ThreadRef>,
-        args: &ChatArgs,
-        message: &str,
-        trace: &mut TraceParentState,
-    ) -> Result<()> {
-        let settings = args.settings.selection()?;
-        let selected = match *thread {
-            Some(thread) => thread,
-            None => {
-                let created = self.runtime.create(&self.agent, settings, None).await?;
-                let selected = self.thread(created.id);
-                *thread = Some(selected);
-                selected
-            }
-        };
-        self.send_turn(selected, message, settings, trace, args.wait.timeout, true)
-            .await
-    }
-
-    async fn chat_command(
-        &self,
-        thread: Option<ThreadRef>,
-        args: &mut ChatArgs,
-        line: &str,
-    ) -> Result<bool> {
-        let (command, value) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
-        let value = value.trim();
-        match (command, value) {
-            ("/exit" | "/quit", "") => return Ok(false),
-            ("/help", "") => eprintln!("/settings\n/harness default|codex|pi\n/model MODEL|clear\n/endpoint NAME|clear\n/wait TURN_ID\n/cancel TURN_ID\n/exit"),
-            ("/settings", "") => eprintln!("Harness {}. Model {}. Endpoint {}.",
-                args.settings.harness.wire().unwrap_or("default"),
-                args.settings.model.as_deref().unwrap_or("unset"),
-                args.settings.endpoint.as_deref().unwrap_or("unset")),
-            ("/harness", value) => {
-                args.settings.harness = Harness::from_str(value, true).map_err(anyhow::Error::msg)?;
-            }
-            ("/model", "clear") => args.settings.model = None,
-            ("/model", value) if !value.is_empty() => args.settings.model = Some(value.to_owned()),
-            ("/endpoint", "clear") => args.settings.endpoint = None,
-            ("/endpoint", value) if !value.is_empty() => args.settings.endpoint = Some(value.to_owned()),
-            ("/wait" | "/cancel", value) => {
-                let turn = parse_id(value).map_err(anyhow::Error::msg)?;
-                let thread = thread.context("open a Loop thread first")?;
-                if command == "/wait" {
-                    self.wait(thread, &turn, args.wait.timeout, true).await?;
-                } else {
-                    self.cancel(thread, &turn).await?;
-                }
-            }
-            _ => bail!("unknown or incomplete command '{command}'. Use /help."),
-        }
-        Ok(true)
     }
 }

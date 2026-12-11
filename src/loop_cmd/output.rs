@@ -1,14 +1,12 @@
 use std::fmt::Write as _;
-use std::io::{self, Write as _};
 
 use anyhow::Result;
 use serde::Serialize;
-use serde_json::Value;
 use uuid::Uuid;
 
 use crate::ui::{header, is_quiet, print_with_pager, styled_table};
 
-use super::runtime::{Event, ThreadPage};
+use super::runtime::ThreadPage;
 use super::turn::{Message, Report, Status, TurnFailure};
 
 pub(super) fn json(value: &impl Serialize) -> Result<()> {
@@ -51,12 +49,7 @@ pub(super) struct History {
     pub next_cursor: Option<String>,
 }
 
-pub(super) fn history(
-    history: &History,
-    project: &str,
-    structured: bool,
-    interactive: bool,
-) -> Result<()> {
+pub(super) fn history(history: &History, project: &str, structured: bool) -> Result<()> {
     if structured {
         return json(history);
     }
@@ -78,12 +71,7 @@ pub(super) fn history(
             quote_arg(cursor)
         )?;
     }
-    if interactive {
-        print!("{output}");
-        Ok(())
-    } else {
-        print_with_pager(&output).map_err(Into::into)
-    }
+    print_with_pager(&output).map_err(Into::into)
 }
 
 pub(super) fn accepted(thread: Uuid, turn: &str, structured: bool) {
@@ -92,23 +80,14 @@ pub(super) fn accepted(thread: Uuid, turn: &str, structured: bool) {
     }
 }
 
-pub(super) fn result(
-    report: Report,
-    project: &str,
-    structured: bool,
-    interactive: bool,
-) -> Result<()> {
+pub(super) fn result(report: Report, dashboard: String, structured: bool) -> Result<()> {
     if report.status != Status::Completed {
-        return Err(TurnFailure {
-            report,
-            project: project.into(),
-        }
-        .into());
+        return Err(TurnFailure { report, dashboard }.into());
     }
     if structured {
         return json(&report);
     }
-    if !interactive && !report.answer.is_empty() {
+    if !report.answer.is_empty() {
         println!("{}", terminal_text(&report.answer));
     }
     Ok(())
@@ -124,56 +103,4 @@ pub(super) fn terminal_text(value: &str) -> String {
 
 pub(super) fn quote_arg(value: &str) -> String {
     format!("'{}'", terminal_text(value).replace('\'', "'\\''"))
-}
-
-#[derive(Default)]
-pub(super) struct Transcript {
-    streamed: String,
-}
-
-impl Transcript {
-    pub(super) fn event(&mut self, event: &Event) {
-        match event.kind() {
-            "lingua_stream_chunk" => {
-                let chunk = event
-                    .data
-                    .pointer("/chunk/choices/0/delta/content")
-                    .and_then(Value::as_str);
-                if let Some(chunk) = chunk.filter(|text| !text.is_empty()) {
-                    let text = terminal_text(chunk);
-                    if self.streamed.is_empty() {
-                        print!("Loop: ");
-                    }
-                    print!("{text}");
-                    self.streamed.push_str(&text);
-                    // The result still comes from the durable event log if a terminal closes.
-                    let _ = io::stdout().flush();
-                }
-            }
-            "messages" => {
-                for message in
-                    super::turn::messages(event).filter(|message| message.role == "assistant")
-                {
-                    let text = terminal_text(&message.text);
-                    if !self.streamed.is_empty() {
-                        if let Some(remainder) = text.strip_prefix(&self.streamed) {
-                            println!("{remainder}");
-                            self.streamed.clear();
-                            continue;
-                        }
-                        self.finish();
-                    }
-                    println!("Loop: {text}");
-                }
-            }
-            _ => {}
-        }
-    }
-
-    pub(super) fn finish(&mut self) {
-        if !self.streamed.is_empty() {
-            self.streamed.clear();
-            println!();
-        }
-    }
 }

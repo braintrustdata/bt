@@ -450,13 +450,9 @@ printf '%s\n' 'What changed in this project today?' |
   bt loop send --message-file - --project test-project --model MODEL_ID --no-input --json
 ```
 
-After Loop accepts the message, JSON output includes `thread_id`, `turn_id`, `status`, and `answer`. Only `completed` exits zero. The default wait is five minutes and can be changed with `--timeout`. A timeout or Ctrl-C ends the local wait. Reattach with `bt loop wait THREAD_ID TURN_ID`, or request remote cancellation with `bt loop cancel THREAD_ID TURN_ID`.
+After Loop accepts the message, JSON output includes `thread_id`, `turn_id`, `status`, and `answer`. Only `completed` exits zero. `send` waits for a terminal result by default. Use `--timeout` to limit the local wait. Pressing Ctrl-C or reaching the timeout leaves the turn running in Loop.
 
-If the status is `awaiting_approval`, review the requested action in Loop. Use the returned session and approval IDs to record an explicit decision, then run `bt loop wait` again.
-
-```bash
-bt loop approve THREAD_ID TURN_ID deny --session SESSION_ID --approval APPROVAL_ID
-```
+If an unattended turn needs approval, `send` keeps waiting and prints a dashboard link to stderr. Open it as the user who submitted the turn to review the action. In interactive chat, press Ctrl+R when review is requested to inspect the action and choose whether to allow it once or deny it.
 
 ## `bt sql`
 

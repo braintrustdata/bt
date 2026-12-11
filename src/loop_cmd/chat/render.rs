@@ -1,0 +1,398 @@
+use ratatui::{
+    layout::{Constraint, Layout, Position, Rect},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Borders, Clear, Padding, Paragraph},
+    Frame,
+};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use super::{Chat, Role};
+use crate::loop_cmd::output::terminal_text;
+
+pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) {
+    let area = frame.area();
+    chat.review_rendered = false;
+    if area.width < 24 || area.height < 9 {
+        frame.render_widget(Paragraph::new("Resize the terminal to use Loop"), area);
+        return;
+    }
+
+    let rail = tone(Color::DarkGray);
+    let accent = tone(Color::Cyan).add_modifier(Modifier::BOLD);
+    let mut compose = wrap_editor(&chat.editor.input, usize::from(area.width - 6));
+    let prefix = wrap_editor(
+        &chat.editor.input[..chat.editor.cursor],
+        usize::from(area.width - 6),
+    );
+    let mut cursor_line = prefix.len() - 1;
+    let mut cursor_column = prefix
+        .last()
+        .map_or(0, |line| UnicodeWidthStr::width(line.as_str()));
+    if cursor_column >= usize::from(area.width - 6) {
+        cursor_column = 0;
+        cursor_line += 1;
+        if cursor_line == compose.len() {
+            compose.push(String::new());
+        }
+    }
+    let visible_editor = compose.len().min(5).min(usize::from(area.height - 8));
+    let [header, log, composer, footer] = Layout::vertical([
+        Constraint::Length(3),
+        Constraint::Min(1),
+        Constraint::Length(visible_editor as u16 + 2),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+
+    let model = model
+        .map(terminal_text)
+        .unwrap_or_else(|| "Set with /model".into());
+    let thread = chat
+        .thread
+        .map_or_else(|| "New thread".into(), |id| id.to_string());
+    frame.render_widget(
+        Paragraph::new(vec![
+            Line::from(vec![
+                Span::styled("  Loop", accent),
+                Span::styled("  /  ", rail),
+                Span::raw(chat.project.as_str()),
+                Span::styled("  ·  ", rail),
+                Span::raw(model),
+            ]),
+            Line::from(vec![Span::styled("  Thread  ", rail), Span::raw(thread)]),
+        ])
+        .block(Block::new().borders(Borders::BOTTOM).border_style(rail)),
+        header,
+    );
+
+    let mut rows = Vec::new();
+    let width = usize::from(log.width.saturating_sub(6)).clamp(1, 112);
+    if chat.entries.is_empty() {
+        rows.push(Line::default());
+        rows.push(Line::from(Span::styled(
+            "   Ask Loop about this project",
+            accent,
+        )));
+    } else {
+        for entry in &chat.entries {
+            let color = match entry.role {
+                Role::User => Color::LightBlue,
+                Role::Loop => Color::LightGreen,
+                Role::Tool => Color::LightYellow,
+                Role::Notice => Color::Gray,
+            };
+            let style = tone(color);
+            let marker = match entry.role {
+                Role::User => " ▌ ",
+                Role::Loop => " ● ",
+                Role::Tool => " ◇ ",
+                Role::Notice => " · ",
+            };
+            rows.push(Line::default());
+            for title in wrap_body(&entry.title, width) {
+                rows.push(Line::from(vec![
+                    Span::styled(marker, style),
+                    Span::styled(title, style.add_modifier(Modifier::BOLD)),
+                ]));
+            }
+            for text in wrap_body(&entry.text, width) {
+                let body = if entry.role == Role::Tool {
+                    rail
+                } else {
+                    Style::default()
+                };
+                rows.push(Line::from(vec![
+                    Span::styled(
+                        if entry.role == Role::User {
+                            " ▏ "
+                        } else {
+                            "   "
+                        },
+                        style,
+                    ),
+                    Span::styled(text, body),
+                ]));
+            }
+        }
+    }
+    let height = usize::from(log.height);
+    let bottom = rows.len().saturating_sub(height);
+    chat.scroll = chat.scroll.min(bottom);
+    let offset = bottom.saturating_sub(chat.scroll);
+    frame.render_widget(
+        Paragraph::new(
+            rows.into_iter()
+                .skip(offset)
+                .take(height)
+                .collect::<Vec<_>>(),
+        ),
+        log,
+    );
+
+    let pending = chat.pending.len();
+    let state = if pending > 0 {
+        format!(" {pending} awaiting review ")
+    } else {
+        format!(" {} ", chat.status)
+    };
+    let border = if pending > 0 {
+        tone(Color::LightYellow)
+    } else {
+        accent
+    };
+    let editor_offset = cursor_line.saturating_sub(visible_editor.saturating_sub(1));
+    let contents = if !chat.busy && chat.editor.input.is_empty() {
+        vec![Line::from(Span::styled("Write a message…", rail))]
+    } else {
+        compose
+            .into_iter()
+            .skip(editor_offset)
+            .take(visible_editor)
+            .map(Line::from)
+            .collect()
+    };
+    frame.render_widget(
+        Paragraph::new(contents).block(
+            Block::bordered()
+                .border_style(border)
+                .padding(Padding::horizontal(2))
+                .title(Span::styled(" Message ", accent))
+                .title_bottom(Span::styled(state, border)),
+        ),
+        composer,
+    );
+    let shortcuts = if pending > 0 {
+        "  Ctrl+R  review action    PgUp/PgDn  scroll    Ctrl+C  exit"
+    } else if chat.busy {
+        "  PgUp/PgDn  scroll    Ctrl+C  detach and exit"
+    } else {
+        "  Enter  send    Alt+Enter  newline    PgUp/PgDn  scroll    /help"
+    };
+    frame.render_widget(Paragraph::new(Span::styled(shortcuts, rail)), footer);
+
+    if let Some(approval) = chat.review.as_ref().and_then(|id| chat.pending.get(id)) {
+        let size = (
+            area.width.saturating_sub(4).min(82),
+            area.height.saturating_sub(2).min(24),
+        );
+        if size.0 < 38 || size.1 < 8 {
+            return;
+        }
+        let card = Rect::new(
+            area.x + (area.width - size.0) / 2,
+            area.y + (area.height - size.1) / 2,
+            size.0,
+            size.1,
+        );
+        let block = Block::bordered()
+            .border_style(border)
+            .padding(Padding::horizontal(2))
+            .title(Span::styled(" Review requested action ", border));
+        let inner = block.inner(card);
+        let [body, decisions] =
+            Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
+        let reason = approval
+            .justification
+            .as_ref()
+            .or(approval.message.as_ref());
+        let mut text = approval
+            .tool_name
+            .as_deref()
+            .map(terminal_text)
+            .unwrap_or_else(|| "Tool action".into());
+        if let Some(reason) = reason {
+            text.push_str("\n\n");
+            text.push_str(&terminal_text(reason));
+        }
+        if !approval.request.is_null() {
+            text.push_str("\n\n");
+            text.push_str(&approval.request.to_string());
+        }
+        let lines = wrap_body(&text, usize::from(body.width));
+        chat.review_scroll = chat
+            .review_scroll
+            .min(lines.len().saturating_sub(usize::from(body.height)));
+        frame.render_widget(Clear, card);
+        frame.render_widget(block, card);
+        frame.render_widget(
+            Paragraph::new(
+                lines
+                    .into_iter()
+                    .skip(chat.review_scroll)
+                    .take(usize::from(body.height))
+                    .map(Line::from)
+                    .collect::<Vec<_>>(),
+            ),
+            body,
+        );
+        frame.render_widget(
+            Paragraph::new(Span::styled("Y allow   N deny   Esc back", border)),
+            decisions,
+        );
+        chat.review_rendered = true;
+    } else if !chat.busy {
+        frame.set_cursor_position(Position::new(
+            composer.x + 3 + cursor_column as u16,
+            composer.y + 1 + cursor_line.saturating_sub(editor_offset) as u16,
+        ));
+    }
+}
+
+fn tone(color: Color) -> Style {
+    if dialoguer::console::colors_enabled() {
+        Style::default().fg(color)
+    } else {
+        Style::default()
+    }
+}
+
+fn wrap_editor(text: &str, width: usize) -> Vec<String> {
+    text.split('\n')
+        .flat_map(|line| wrap(line, width, false))
+        .collect()
+}
+
+fn wrap_body(text: &str, width: usize) -> Vec<String> {
+    text.split('\n')
+        .flat_map(|line| wrap(line, width.max(1), true))
+        .collect()
+}
+
+fn wrap(mut line: &str, width: usize, words: bool) -> Vec<String> {
+    let mut rows = Vec::new();
+    loop {
+        let mut cells = 0;
+        let mut fit = 0;
+        let mut space = None;
+        for (index, ch) in line.char_indices() {
+            cells += ch.width().unwrap_or_default();
+            if cells > width && fit > 0 {
+                break;
+            }
+            if ch.is_whitespace() && index > 0 {
+                space = Some(index);
+            }
+            fit = index + ch.len_utf8();
+        }
+        if fit == line.len() {
+            break;
+        }
+        let split = if words { space.unwrap_or(fit) } else { fit };
+        rows.push(line[..split].to_owned());
+        line = if words {
+            line[split..].trim_start()
+        } else {
+            &line[split..]
+        };
+    }
+    rows.push(line.to_owned());
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::{backend::TestBackend, Terminal};
+    use serde_json::json;
+
+    use crate::loop_cmd::chat::{Entry, ReviewAction};
+    use crate::loop_cmd::runtime::Event;
+
+    fn draw_chat(chat: &mut Chat, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| draw(frame, chat, Some("test-model")))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| {
+                let mut row: String = (0..width).map(|x| buffer[(x, y)].symbol()).collect();
+                row.push('\n');
+                row
+            })
+            .collect()
+    }
+
+    #[test]
+    fn draws_user_loop_and_tools_with_distinct_markers() {
+        let mut chat = Chat::new("test-project".into());
+        chat.add(Entry::message(Role::User, "What changed?".into()));
+        chat.add(Entry::message(
+            Role::Loop,
+            "I checked the recent traces.".into(),
+        ));
+        let tool_event = |id: &str, data| Event {
+            id: id.into(),
+            turn_id: None,
+            session_id: None,
+            data,
+        };
+        chat.show_event(
+            &tool_event(
+                "request",
+                json!({
+                    "type": "tool_requested",
+                    "tool_call_id": "call-1",
+                    "request": {"function_name": "check_traces"},
+                }),
+            ),
+            false,
+        );
+        chat.show_event(
+            &tool_event(
+                "result",
+                json!({
+                    "type": "tool_result",
+                    "tool_call_id": "call-1",
+                    "result": {"output": "raw payload"},
+                }),
+            ),
+            false,
+        );
+        let view = draw_chat(&mut chat, 80, 23);
+        assert!(view.contains("▌ You"));
+        assert!(view.contains("● Loop"));
+        assert!(view.contains("◇ Tool  check_traces"));
+        assert!(view.contains("Result received"));
+        assert!(!view.contains("raw payload"));
+    }
+
+    #[test]
+    fn approval_requires_a_visible_review_then_a_decision() {
+        let mut chat = Chat::new("test-project".into());
+        chat.busy = true;
+        chat.show_event(&Event {
+            id: "event".into(),
+            turn_id: Some("turn".into()),
+            session_id: Some("session".into()),
+            data: json!({
+                "type": "custom",
+                "event_type": "agent_runtime.approval_requested",
+                "payload": {"approval_id": "approval", "tool_name": "write_note",
+                    "justification": "Send the review note", "request": {"arguments": "draft text"}},
+            }),
+        }, true);
+        let yes = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE);
+        assert!(matches!(chat.review_key(yes), ReviewAction::None));
+        chat.review_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        assert!(matches!(chat.review_key(yes), ReviewAction::None));
+        draw_chat(&mut chat, 30, 12);
+        assert!(matches!(chat.review_key(yes), ReviewAction::None));
+        let view = draw_chat(&mut chat, 76, 22);
+        assert!(view.contains("Review requested action"));
+        assert!(view.contains("draft text"));
+        assert!(matches!(chat.review_key(yes),
+            ReviewAction::Decide { approval_id, approved: true } if approval_id == "approval"));
+        assert!(matches!(chat.review_key(yes), ReviewAction::None));
+    }
+
+    #[test]
+    fn long_composer_input_wraps_without_splitting_unicode() {
+        assert_eq!(
+            wrap_editor("ab猫🙃語\nsecond", 4),
+            ["ab猫", "🙃語", "seco", "nd"]
+        );
+    }
+}
