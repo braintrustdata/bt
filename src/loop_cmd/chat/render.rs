@@ -11,11 +11,11 @@ use super::Chat;
 use crate::loop_cmd::output::terminal_text;
 
 const BRAINTRUST_MARK: [&str; 5] = [
-    "    ##  ##    ",
-    "  ####  ####  ",
-    "   ###  ###   ",
-    "  ####  ####  ",
-    "    ##  ##    ",
+    "    ⠾⠿⠷  ⠾⠿⠷   ",
+    "  ⠿⠿⠿⠭⠉ ⠉⠭⠿⠿⠿  ",
+    "   ⠨⠿⠿⠗ ⠺⠿⠿⠅   ",
+    "  ⠿⠿⠿⠭⠤ ⠤⠭⠿⠿⠿  ",
+    "    ⠻⠿⠟  ⠻⠿⠟   ",
 ];
 
 pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) {
@@ -337,8 +337,8 @@ mod tests {
             false,
         );
         let view = draw_chat(&mut chat, 80, 23);
-        assert!(view.contains("  ####  ####  test-project"));
-        assert!(view.contains("  ####  ####  Thread"));
+        assert!(view.contains("  ⠿⠿⠿⠭⠉ ⠉⠭⠿⠿⠿  test-project"));
+        assert!(view.contains("  ⠿⠿⠿⠭⠤ ⠤⠭⠿⠿⠿  Thread"));
         assert!(draw_chat(&mut chat, 40, 23).contains("Loop  /  test-project"));
         assert!(view.contains("▌ You"));
         assert!(view.contains("● Loop"));
