@@ -538,6 +538,10 @@ fn classify_error(err: &anyhow::Error, missing_credential: bool) -> ExitCode {
         return ExitCode::from_process_code(err.1);
     }
 
+    if err.downcast_ref::<loop_cmd::TurnFailure>().is_some() {
+        return ExitCode::Error;
+    }
+
     if has_user_error(err) {
         return ExitCode::User;
     }
@@ -625,6 +629,12 @@ fn looks_like_user_error(err: &anyhow::Error) -> bool {
 }
 
 fn json_error_payload(err: &anyhow::Error) -> serde_json::Value {
+    if let Some(report) = err
+        .downcast_ref::<loop_cmd::TurnFailure>()
+        .and_then(loop_cmd::TurnFailure::json)
+    {
+        return report;
+    }
     let details = braintrust_sdk_rust::api::backend::error_details(err);
     let message = details
         .as_ref()
@@ -661,7 +671,7 @@ fn print_error(err: &anyhow::Error, code: ExitCode, missing_credential: bool, js
     if code == ExitCode::Auth && !missing_credential {
         eprintln!("Your credentials may be expired or invalid. For OAuth profiles, try `bt login --refresh --profile <NAME>`; if refresh fails, re-run `bt login --oauth --profile <NAME>`. Run `bt status --all` to inspect profile status.");
     }
-    if code == ExitCode::Error {
+    if code == ExitCode::Error && err.downcast_ref::<loop_cmd::TurnFailure>().is_none() {
         eprintln!("If this seems like a bug, file an issue at https://github.com/braintrustdata/bt/issues/new and include `bt --version`, `bt status --json`, and the command you ran.");
     }
 }

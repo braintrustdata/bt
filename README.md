@@ -195,6 +195,7 @@ Remove-Item -Recurse -Force (Join-Path $userProfile ".braintrust\auth") -ErrorAc
 | `bt switch`        | Switch org and project context                                      |
 | `bt status`        | Show current org and project context                                |
 | `bt eval`          | Run eval files                                                      |
+| `bt loop`          | Chat with Loop in a Braintrust project                              |
 | `bt trace`         | Trace coding-agent sessions                                         |
 | `bt sql`           | Run SQL queries against Braintrust                                  |
 | `bt view`          | View logs, traces, and spans                                        |
@@ -431,6 +432,31 @@ Useful flags:
 - `--target-project`, `--target-project-id`, `--target-org`, and `--target-dataset` override target fields on `run` and `push`.
 - `--max-concurrency <n>` controls transform concurrency.
 - `--name <name>` selects a pipeline when the file defines more than one.
+
+## `bt loop`
+
+Use `bt loop chat --project test-project --model MODEL_ID` to chat in a project where Loop is enabled. Use the model ID configured in Braintrust, or set `BRAINTRUST_LOOP_MODEL` for repeated use. Specify `--endpoint` if the model uses a named provider endpoint. List threads and copy a thread ID to reopen a chat or read its messages.
+
+```bash
+bt loop list --project test-project
+bt loop chat --project test-project --thread THREAD_ID --model MODEL_ID
+bt loop view THREAD_ID --project test-project
+```
+
+Scripts can send a prompt without a terminal. Omit `--thread` to create a private project thread. Use the `next_cursor` from a list or history page with `--cursor` to read another page.
+
+```bash
+printf '%s\n' 'What changed in this project today?' |
+  bt loop send --message-file - --project test-project --model MODEL_ID --no-input --json
+```
+
+After Loop accepts the message, JSON output includes `thread_id`, `turn_id`, `status`, and `answer`. Only `completed` exits zero. The default wait is five minutes and can be changed with `--timeout`. A timeout or Ctrl-C ends the local wait. Reattach with `bt loop wait THREAD_ID TURN_ID`, or request remote cancellation with `bt loop cancel THREAD_ID TURN_ID`.
+
+If the status is `awaiting_approval`, review the requested action in Loop. Use the returned session and approval IDs to record an explicit decision, then run `bt loop wait` again.
+
+```bash
+bt loop approve THREAD_ID TURN_ID deny --session SESSION_ID --approval APPROVAL_ID
+```
 
 ## `bt sql`
 
