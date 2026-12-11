@@ -109,15 +109,10 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
     }
 
     let pending = chat.pending.len();
-    let state = if pending > 0 {
-        format!(" {pending} awaiting review ")
+    let composer_style = if dialoguer::console::colors_enabled() {
+        Style::default().bg(Color::Indexed(236)).fg(Color::White)
     } else {
-        format!(" {} ", chat.status)
-    };
-    let border = if pending > 0 {
-        tone(Color::LightYellow)
-    } else {
-        accent
+        Style::default()
     };
     let editor_offset = cursor_line.saturating_sub(visible_editor.saturating_sub(1));
     let contents = if !chat.busy && chat.editor.input.is_empty() {
@@ -131,23 +126,28 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
             .collect()
     };
     frame.render_widget(
-        Paragraph::new(contents).block(
-            Block::bordered()
-                .border_style(border)
-                .padding(Padding::horizontal(2))
-                .title(Span::styled(" Message ", accent))
-                .title_bottom(Span::styled(state, border)),
-        ),
+        Paragraph::new(contents)
+            .style(composer_style)
+            .block(Block::new().padding(Padding::new(3, 3, 1, 1))),
         composer,
     );
+    let review_style = tone(Color::LightYellow);
+    let footer_style = tone(Color::Indexed(245));
+    let mut footer_text = vec![Span::raw("  ")];
     let shortcuts = if pending > 0 {
-        "  Ctrl+R  review action    Wheel/PgUp/PgDn  scroll    Ctrl+C  exit"
-    } else if chat.busy {
-        "  Wheel/PgUp/PgDn  scroll    Ctrl+C  detach and exit"
+        footer_text.push(Span::styled(
+            format!("{pending} awaiting review    "),
+            review_style,
+        ));
+        "Ctrl+R  review action    Wheel/PgUp/PgDn  scroll    Ctrl+C  exit"
+    } else if let Some(status) = chat.status {
+        footer_text.push(Span::styled(format!("{status}    "), footer_style));
+        "Wheel/PgUp/PgDn  scroll    Ctrl+C  detach and exit"
     } else {
-        "  Enter  send    Alt+Enter  newline    Wheel/PgUp/PgDn  scroll    /help"
+        "Enter  send    Shift+Enter  newline    Wheel/PgUp/PgDn  scroll    /help"
     };
-    frame.render_widget(Paragraph::new(Span::styled(shortcuts, muted)), footer);
+    footer_text.push(Span::styled(shortcuts, footer_style));
+    frame.render_widget(Paragraph::new(Line::from(footer_text)), footer);
 
     if let Some(approval) = chat.review.as_ref().and_then(|id| chat.pending.get(id)) {
         let size = (
@@ -164,9 +164,9 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
             size.1,
         );
         let block = Block::bordered()
-            .border_style(border)
+            .border_style(review_style)
             .padding(Padding::horizontal(2))
-            .title(Span::styled(" Review requested action ", border));
+            .title(Span::styled(" Review requested action ", review_style));
         let inner = block.inner(card);
         let [body, decisions] =
             Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
@@ -205,7 +205,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
             body,
         );
         frame.render_widget(
-            Paragraph::new(Span::styled("Y allow   N deny   Esc back", border)),
+            Paragraph::new(Span::styled("Y allow   N deny   Esc back", review_style)),
             decisions,
         );
         chat.review_rendered = true;
@@ -336,6 +336,10 @@ mod tests {
         assert!(view.contains("● Loop"));
         assert!(view.contains("◇ Tool  check_traces"));
         assert!(view.contains("Result received"));
+        assert!(view.contains("\n   Write a message…"));
+        assert!(view.contains("Shift+Enter  newline"));
+        assert!(!view.contains(" Message "));
+        assert!(!view.contains(" Ready "));
         assert!(!view.contains("raw payload"));
     }
 
@@ -376,6 +380,7 @@ mod tests {
                     "justification": "Send the review note", "request": {"arguments": "draft text"}},
             }),
         }, true);
+        assert!(draw_chat(&mut chat, 76, 22).contains("1 awaiting review    Ctrl+R"));
         let yes = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE);
         assert!(matches!(chat.review_key(yes), ReviewAction::None));
         chat.review_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));

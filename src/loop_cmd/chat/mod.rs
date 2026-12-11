@@ -9,6 +9,10 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use clap::ValueEnum;
+#[cfg(unix)]
+use crossterm::event::{
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
 use crossterm::{
     cursor::Show,
     event::{
@@ -101,7 +105,7 @@ pub(super) async fn run(client: &ProjectLoop, mut args: ChatArgs) -> Result<()> 
                     chat.transcript.follow();
                     chat.add(Entry::message(Role::User, message.clone()));
                     if thread.is_none() {
-                        chat.status = "Opening a thread…".into();
+                        chat.status = Some("Opening a thread…");
                         draw(&mut screen, &mut chat, &args.settings)?;
                         match client.runtime.create(&client.agent, settings, None).await {
                             Ok(created) => {
@@ -110,7 +114,7 @@ pub(super) async fn run(client: &ProjectLoop, mut args: ChatArgs) -> Result<()> 
                             }
                             Err(error) => {
                                 chat.notice("Error", &format!("{error:#}"));
-                                chat.status = "Ready".into();
+                                chat.status = None;
                                 continue;
                             }
                         }
@@ -168,7 +172,7 @@ async fn run_turn(
     turn: ChatTurn<'_>,
     trace: &mut TraceParentState,
 ) -> Result<bool> {
-    chat.status = "Sending…".into();
+    chat.status = Some("Sending…");
     chat.busy = true;
     chat.stream = None;
     chat.pending.clear();
@@ -209,7 +213,7 @@ async fn run_turn(
                 chat.busy = false;
                 chat.pending.clear();
                 chat.review = None;
-                chat.status = "Ready".into();
+                chat.status = None;
                 match result {
                     Ok(report) if report.status == Status::Completed => {}
                     Ok(report) => {
@@ -327,12 +331,20 @@ impl TerminalGuard {
             EnableBracketedPaste,
             EnableMouseCapture
         )?;
+        // Terminals with the enhanced keyboard protocol can distinguish Shift+Enter from Enter.
+        #[cfg(unix)]
+        execute!(
+            io::stdout(),
+            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        )?;
         Ok(guard)
     }
 }
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
+        #[cfg(unix)]
+        let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
         let _ = execute!(
             io::stdout(),
             DisableMouseCapture,
@@ -379,7 +391,7 @@ struct Chat {
     review: Option<String>,
     review_rendered: bool,
     editor: editor::Editor,
-    status: String,
+    status: Option<&'static str>,
     busy: bool,
     transcript: transcript::Transcript,
     review_scroll: usize,
@@ -403,7 +415,7 @@ impl Chat {
             review: None,
             review_rendered: false,
             editor: editor::Editor::default(),
-            status: "Ready".into(),
+            status: None,
             busy: false,
             transcript: transcript::Transcript::default(),
             review_scroll: 0,
