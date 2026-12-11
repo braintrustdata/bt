@@ -19,6 +19,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
     }
 
     let rail = tone(Color::DarkGray);
+    let muted = tone(Color::Gray);
     let accent = tone(Color::Cyan).add_modifier(Modifier::BOLD);
     let mut compose = wrap_editor(&chat.editor.input, usize::from(area.width - 6));
     let prefix = wrap_editor(
@@ -60,7 +61,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
                 Span::styled("  ·  ", rail),
                 Span::raw(model),
             ]),
-            Line::from(vec![Span::styled("  Thread  ", rail), Span::raw(thread)]),
+            Line::from(vec![Span::styled("  Thread  ", muted), Span::raw(thread)]),
         ])
         .block(Block::new().borders(Borders::BOTTOM).border_style(rail)),
         header,
@@ -98,7 +99,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
             }
             for text in wrap_body(&entry.text, width) {
                 let body = if entry.role == Role::Tool {
-                    rail
+                    muted
                 } else {
                     Style::default()
                 };
@@ -143,7 +144,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
     };
     let editor_offset = cursor_line.saturating_sub(visible_editor.saturating_sub(1));
     let contents = if !chat.busy && chat.editor.input.is_empty() {
-        vec![Line::from(Span::styled("Write a message…", rail))]
+        vec![Line::from(Span::styled("Write a message…", muted))]
     } else {
         compose
             .into_iter()
@@ -169,7 +170,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
     } else {
         "  Enter  send    Alt+Enter  newline    PgUp/PgDn  scroll    /help"
     };
-    frame.render_widget(Paragraph::new(Span::styled(shortcuts, rail)), footer);
+    frame.render_widget(Paragraph::new(Span::styled(shortcuts, muted)), footer);
 
     if let Some(approval) = chat.review.as_ref().and_then(|id| chat.pending.get(id)) {
         let size = (
