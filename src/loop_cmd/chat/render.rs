@@ -10,6 +10,12 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use super::Chat;
 use crate::loop_cmd::output::terminal_text;
 
+const LOOP_LOGO: [&str; 3] = [
+    "  |     __   __   __    ",
+    r"  |    /  \ /  \ |__)  ",
+    r"  |___ \__/ \__/ |     ",
+];
+
 pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) {
     let area = frame.area();
     chat.review_rendered = false;
@@ -37,9 +43,14 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
             compose.push(String::new());
         }
     }
-    let visible_editor = compose.len().min(5).min(usize::from(area.height - 8));
+    let show_logo = area.width >= 70 && area.height >= 12;
+    let header_height = if show_logo { 4 } else { 3 };
+    let visible_editor = compose
+        .len()
+        .min(5)
+        .min(usize::from(area.height - header_height - 5));
     let [header, log, composer, footer] = Layout::vertical([
-        Constraint::Length(3),
+        Constraint::Length(header_height),
         Constraint::Min(1),
         Constraint::Length(visible_editor as u16 + 2),
         Constraint::Length(1),
@@ -52,18 +63,30 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
     let thread = chat
         .thread
         .map_or_else(|| "New thread".into(), |id| id.to_string());
+    let mut context = vec![
+        Span::raw(chat.project.as_str()),
+        Span::styled("  ·  ", rail),
+        Span::raw(model),
+    ];
+    let mut thread = vec![Span::styled("Thread  ", muted), Span::raw(thread)];
+    let rows = if show_logo {
+        context.insert(0, Span::styled(LOOP_LOGO[1], accent));
+        thread.insert(0, Span::styled(LOOP_LOGO[2], accent));
+        vec![
+            Line::from(Span::styled(LOOP_LOGO[0], accent)),
+            Line::from(context),
+            Line::from(thread),
+        ]
+    } else {
+        context.splice(
+            ..0,
+            [Span::styled("  Loop", accent), Span::styled("  /  ", rail)],
+        );
+        thread.insert(0, Span::raw("  "));
+        vec![Line::from(context), Line::from(thread)]
+    };
     frame.render_widget(
-        Paragraph::new(vec![
-            Line::from(vec![
-                Span::styled("  Loop", accent),
-                Span::styled("  /  ", rail),
-                Span::raw(chat.project.as_str()),
-                Span::styled("  ·  ", rail),
-                Span::raw(model),
-            ]),
-            Line::from(vec![Span::styled("  Thread  ", muted), Span::raw(thread)]),
-        ])
-        .block(Block::new().borders(Borders::BOTTOM).border_style(rail)),
+        Paragraph::new(rows).block(Block::new().borders(Borders::BOTTOM).border_style(rail)),
         header,
     );
 
@@ -307,6 +330,8 @@ mod tests {
             false,
         );
         let view = draw_chat(&mut chat, 80, 23);
+        assert!(view.contains(LOOP_LOGO[2]));
+        assert!(draw_chat(&mut chat, 40, 23).contains("Loop  /  test-project"));
         assert!(view.contains("▌ You"));
         assert!(view.contains("● Loop"));
         assert!(view.contains("◇ Tool  check_traces"));
