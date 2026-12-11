@@ -24,6 +24,7 @@ clap = { version = "4.5.20", features = ["derive", "env", "string"] }
 crossterm = "0.28.1"
 futures-util = "0.3.31"
 indicatif = "0.17.8"
+pulldown-cmark = { version = "0.10.3", default-features = false }
 ratatui = "0.30.2"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 rustls-native-certs = "0.8"
