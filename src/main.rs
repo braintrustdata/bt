@@ -565,9 +565,13 @@ fn classify_error(err: &anyhow::Error, missing_credential: bool) -> ExitCode {
 }
 
 fn classify_sdk_error(err: &anyhow::Error) -> Option<ExitCode> {
-    let sdk_err = err
+    let mut sdk_err = err
         .chain()
         .find_map(|source| source.downcast_ref::<braintrust_sdk_rust::BraintrustError>())?;
+    // A shared failure, such as a failed background login, wraps the original.
+    while let braintrust_sdk_rust::BraintrustError::Resource(inner) = sdk_err {
+        sdk_err = inner;
+    }
     match sdk_err {
         braintrust_sdk_rust::BraintrustError::Api { status, .. } => {
             use braintrust_sdk_rust::api::backend::FailureKind;
@@ -580,10 +584,7 @@ fn classify_sdk_error(err: &anyhow::Error) -> Option<ExitCode> {
         }
         braintrust_sdk_rust::BraintrustError::Http(_)
         | braintrust_sdk_rust::BraintrustError::Network(_) => Some(ExitCode::Network),
-        braintrust_sdk_rust::BraintrustError::InvalidConfig(_)
-        | braintrust_sdk_rust::BraintrustError::ChannelClosed
-        | braintrust_sdk_rust::BraintrustError::Background(_)
-        | braintrust_sdk_rust::BraintrustError::StreamAggregation(_) => None,
+        _ => None,
     }
 }
 
@@ -925,6 +926,16 @@ mod tests {
 
             assert_eq!(classify_error(&err, false), ExitCode::Auth);
         }
+    }
+
+    #[test]
+    fn shared_sdk_failures_are_classified_by_their_cause() {
+        let shared = braintrust_sdk_rust::BraintrustError::Resource(std::sync::Arc::new(
+            braintrust_sdk_rust::BraintrustError::Network("synthetic outage".into()),
+        ));
+        let err = anyhow::Error::new(shared).context("login failed");
+
+        assert_eq!(classify_error(&err, false), ExitCode::Network);
     }
 
     #[test]

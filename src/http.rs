@@ -42,9 +42,9 @@ impl ApiClient {
         Ok(Self(braintrust_sdk_rust::api::backend::BackendClient::new(
             &ctx.api_url,
             &ctx.app_url,
-            &ctx.login.api_key().context("login state missing API key")?,
-            &ctx.login.org_id().unwrap_or_default(),
-            &ctx.login.org_name().unwrap_or_default(),
+            &ctx.api_key,
+            &ctx.org_id,
+            &ctx.org_name,
             BT_USER_AGENT,
         )?))
     }
