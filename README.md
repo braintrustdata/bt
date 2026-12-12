@@ -195,6 +195,7 @@ Remove-Item -Recurse -Force (Join-Path $userProfile ".braintrust\auth") -ErrorAc
 | `bt switch`        | Switch org and project context                                      |
 | `bt status`        | Show current org and project context                                |
 | `bt eval`          | Run eval files                                                      |
+| `bt loop`          | Chat with Loop in a Braintrust project                              |
 | `bt trace`         | Trace coding-agent sessions                                         |
 | `bt sql`           | Run SQL queries against Braintrust                                  |
 | `bt view`          | View logs, traces, and spans                                        |
@@ -431,6 +432,27 @@ Useful flags:
 - `--target-project`, `--target-project-id`, `--target-org`, and `--target-dataset` override target fields on `run` and `push`.
 - `--max-concurrency <n>` controls transform concurrency.
 - `--name <name>` selects a pipeline when the file defines more than one.
+
+## `bt loop`
+
+Use `bt loop chat --project test-project --model MODEL_ID` to chat in a project where Loop is enabled. Use the model ID configured in Braintrust, or set `BRAINTRUST_LOOP_MODEL` for repeated use. Specify `--endpoint` if the model uses a named provider endpoint. List threads and copy a thread ID to reopen a chat or read its messages.
+
+```bash
+bt loop list --project test-project
+bt loop chat --project test-project --thread THREAD_ID --model MODEL_ID
+bt loop view THREAD_ID --project test-project
+```
+
+Scripts can send a prompt without a terminal. Omit `--thread` to create a private project thread. Use the `next_cursor` from a list or history page with `--cursor` to read another page.
+
+```bash
+printf '%s\n' 'What changed in this project today?' |
+  bt loop send --message-file - --project test-project --model MODEL_ID --no-input --json
+```
+
+After Loop accepts the message, JSON output includes `thread_id`, `turn_id`, `status`, and `answer`. Only `completed` exits zero. `send` waits for a terminal result by default. Use `--timeout` to limit the local wait. Pressing Ctrl-C or reaching the timeout leaves the turn running in Loop.
+
+If an unattended turn needs approval, `send` keeps waiting and prints a dashboard link to stderr. Open it as the user who submitted the turn to review the action. In interactive chat, press Ctrl+R when review is requested to inspect the action and choose whether to allow it once or deny it.
 
 ## `bt sql`
 

@@ -30,7 +30,7 @@ fn configured_http_builder(builder: ClientBuilder) -> ClientBuilder {
 }
 
 #[derive(Clone)]
-pub struct ApiClient(braintrust_sdk_rust::api::backend::BackendClient);
+pub struct ApiClient(braintrust_sdk_rust::api::backend::BackendClient, String);
 impl std::ops::Deref for ApiClient {
     type Target = braintrust_sdk_rust::api::backend::BackendClient;
     fn deref(&self) -> &Self::Target {
@@ -39,17 +39,23 @@ impl std::ops::Deref for ApiClient {
 }
 impl ApiClient {
     pub fn new(ctx: &LoginContext) -> Result<Self> {
-        Ok(Self(braintrust_sdk_rust::api::backend::BackendClient::new(
-            &ctx.api_url,
-            &ctx.app_url,
-            &ctx.login.api_key().context("login state missing API key")?,
-            &ctx.login.org_id().unwrap_or_default(),
-            &ctx.login.org_name().unwrap_or_default(),
-            BT_USER_AGENT,
-        )?))
+        Ok(Self(
+            braintrust_sdk_rust::api::backend::BackendClient::new(
+                &ctx.api_url,
+                &ctx.app_url,
+                &ctx.login.api_key().context("login state missing API key")?,
+                &ctx.login.org_id().unwrap_or_default(),
+                &ctx.login.org_name().unwrap_or_default(),
+                BT_USER_AGENT,
+            )?,
+            ctx.app_url.clone(),
+        ))
     }
     pub fn with_options(&self, options: OperationOptions) -> Self {
-        Self(self.0.with_options(options))
+        Self(self.0.with_options(options), self.1.clone())
+    }
+    pub fn app_url(&self) -> &str {
+        &self.1
     }
 }
 

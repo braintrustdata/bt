@@ -21,6 +21,7 @@ mod http;
 mod init;
 mod js_bundle;
 mod js_runner;
+mod loop_cmd;
 mod mcp;
 mod observability;
 mod preprocessors;
@@ -85,6 +86,7 @@ Projects & resources
   tools         Manage tools
   scorers       Manage scorers
   experiments   Manage experiments
+  loop          Chat with Loop for the active project
   environments  Manage deployment environments
   ai-providers  Manage AI providers
 
@@ -141,6 +143,8 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Chat with Loop for the active project
+    Loop(CLIArgs<loop_cmd::LoopArgs>),
     /// Send feedback to the Braintrust team
     Feedback(CLIArgs<feedback::FeedbackArgs>),
     /// Initialize .bt config directory and files
@@ -212,6 +216,7 @@ enum Commands {
 impl Commands {
     fn base(&self) -> &LoginBaseArgs {
         match self {
+            Commands::Loop(cmd) => &cmd.base,
             Commands::Feedback(cmd) => &cmd.base,
             Commands::Init(cmd) => &cmd.base,
             Commands::Setup(cmd) => &cmd.base,
@@ -248,6 +253,7 @@ impl Commands {
 
     fn base_mut(&mut self) -> &mut LoginBaseArgs {
         match self {
+            Commands::Loop(cmd) => &mut cmd.base,
             Commands::Feedback(cmd) => &mut cmd.base,
             Commands::Init(cmd) => &mut cmd.base,
             Commands::Setup(cmd) => &mut cmd.base,
@@ -400,6 +406,7 @@ fn try_main() -> Result<()> {
 
     let command_result: Result<()> = runtime.block_on(async move {
         match cli.command {
+            Commands::Loop(cmd) => loop_cmd::run(cmd.base, cmd.args).await?,
             Commands::Feedback(cmd) => feedback::run(cmd.base, cmd.args).await?,
             Commands::Login(cmd) => auth::run_login_command(cmd.base.into(), cmd.args).await?,
             Commands::Logout(cmd) => auth::run_logout_command(cmd.base, cmd.args)?,
@@ -531,6 +538,10 @@ fn classify_error(err: &anyhow::Error, missing_credential: bool) -> ExitCode {
         return ExitCode::from_process_code(err.1);
     }
 
+    if err.downcast_ref::<loop_cmd::TurnFailure>().is_some() {
+        return ExitCode::Error;
+    }
+
     if has_user_error(err) {
         return ExitCode::User;
     }
@@ -618,6 +629,12 @@ fn looks_like_user_error(err: &anyhow::Error) -> bool {
 }
 
 fn json_error_payload(err: &anyhow::Error) -> serde_json::Value {
+    if let Some(report) = err
+        .downcast_ref::<loop_cmd::TurnFailure>()
+        .and_then(loop_cmd::TurnFailure::json)
+    {
+        return report;
+    }
     let details = braintrust_sdk_rust::api::backend::error_details(err);
     let message = details
         .as_ref()
@@ -654,7 +671,7 @@ fn print_error(err: &anyhow::Error, code: ExitCode, missing_credential: bool, js
     if code == ExitCode::Auth && !missing_credential {
         eprintln!("Your credentials may be expired or invalid. For OAuth profiles, try `bt login --refresh --profile <NAME>`; if refresh fails, re-run `bt login --oauth --profile <NAME>`. Run `bt status --all` to inspect profile status.");
     }
-    if code == ExitCode::Error {
+    if code == ExitCode::Error && err.downcast_ref::<loop_cmd::TurnFailure>().is_none() {
         eprintln!("If this seems like a bug, file an issue at https://github.com/braintrustdata/bt/issues/new and include `bt --version`, `bt status --json`, and the command you ran.");
     }
 }
