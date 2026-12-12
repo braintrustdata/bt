@@ -10,18 +10,14 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use super::Chat;
 use crate::loop_cmd::output::terminal_text;
 
-const BRAINTRUST_MARK: [&str; 5] = [
-    "    ⠾⠿⠷  ⠾⠿⠷   ",
-    "  ⠿⠿⠿⠭⠉ ⠉⠭⠿⠿⠿  ",
-    "   ⠨⠿⠿⠗ ⠺⠿⠿⠅   ",
-    "  ⠿⠿⠿⠭⠤ ⠤⠭⠿⠿⠿  ",
-    "    ⠻⠿⠟  ⠻⠿⠟   ",
-];
+const BRAINTRUST_MARK: [&str; 3] = [" ⣤⣿⣷⢰⣿⣧⡄ ", " ⣉⣿⠶⠰⢾⣏⡁ ", " ⠛⣿⡿⠸⣿⡟⠃ "];
 
 pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) {
     let area = frame.area();
     chat.review_rendered = false;
+    chat.completion_area = None;
     if area.width < 24 || area.height < 9 {
+        chat.transcript.hide();
         frame.render_widget(Paragraph::new("Resize the terminal to use Loop"), area);
         return;
     }
@@ -29,13 +25,17 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
     let rail = tone(Color::DarkGray);
     let muted = tone(Color::Gray);
     let secondary = tone(Color::Indexed(245));
-    let brand = tone(Color::Indexed(249));
+    let brand = tone(Color::LightBlue);
     let accent = tone(Color::Cyan).add_modifier(Modifier::BOLD);
-    let mut compose = wrap_editor(&chat.editor.input, usize::from(area.width - 6));
-    let prefix = wrap_editor(
-        &chat.editor.input[..chat.editor.cursor],
-        usize::from(area.width - 6),
-    );
+    let (suggestions, selected) = chat.editor.completions();
+    let (input, cursor) = selected
+        .checked_sub(1)
+        .and_then(|index| suggestions.get(index))
+        .map_or((chat.editor.input.as_str(), chat.editor.cursor), |item| {
+            (item.input.as_str(), item.input.len())
+        });
+    let mut compose = wrap_editor(input, usize::from(area.width - 6));
+    let prefix = wrap_editor(&input[..cursor], usize::from(area.width - 6));
     let mut cursor_line = prefix.len() - 1;
     let mut cursor_column = prefix
         .last()
@@ -48,14 +48,15 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
         }
     }
     let show_logo = area.width >= 54 && area.height >= 13;
-    let header_height = if show_logo { 6 } else { 3 };
+    let header_height = if show_logo { 4 } else { 3 };
     let visible_editor = compose
         .len()
         .min(5)
         .min(usize::from(area.height - header_height - 5));
-    let [header, log, composer, footer] = Layout::vertical([
+    let [header, log, _gap, composer, footer] = Layout::vertical([
         Constraint::Length(header_height),
         Constraint::Min(1),
+        Constraint::Length(1),
         Constraint::Length(visible_editor as u16 + 2),
         Constraint::Length(1),
     ])
@@ -75,19 +76,14 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
     let mut thread = vec![Span::raw("Thread  "), Span::raw(thread)];
     let rows = if show_logo {
         context.insert(0, Span::styled(BRAINTRUST_MARK[1], brand));
-        thread.insert(0, Span::styled(BRAINTRUST_MARK[3], brand));
+        thread.insert(0, Span::styled(BRAINTRUST_MARK[2], brand));
         vec![
             Line::from(Span::styled(BRAINTRUST_MARK[0], brand)),
             Line::from(context),
-            Line::from(Span::styled(BRAINTRUST_MARK[2], brand)),
             Line::from(thread),
-            Line::from(Span::styled(BRAINTRUST_MARK[4], brand)),
         ]
     } else {
-        context.splice(
-            ..0,
-            [Span::styled("  Loop", brand), Span::styled("  /  ", rail)],
-        );
+        context.insert(0, Span::raw("  "));
         thread.insert(0, Span::raw("  "));
         vec![Line::from(context), Line::from(thread)]
     };
@@ -104,7 +100,8 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
             Line::from(Span::styled("   Ask Loop about this project", accent)),
         ]
     } else {
-        chat.transcript.visible(&chat.entries, log)
+        let end = chat.presented.unwrap_or(chat.entries.len());
+        chat.transcript.visible(&chat.entries[..end], log)
     };
     frame.render_widget(Paragraph::new(rows), log);
     if let Some(mut state) = chat.transcript.scrollbar() {
@@ -150,6 +147,8 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
     } else if let Some(status) = chat.status {
         footer_text.push(Span::styled(format!("{status}    "), secondary));
         "Wheel/PgUp/PgDn  scroll    Ctrl+C  detach and exit"
+    } else if !suggestions.is_empty() {
+        "↑/↓  choose    Tab  complete    Enter  run    Esc  close"
     } else {
         "Enter  send    Shift+Enter  newline    Wheel/PgUp/PgDn  scroll    /help"
     };
@@ -217,6 +216,51 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
         );
         chat.review_rendered = true;
     } else if !chat.busy {
+        if !suggestions.is_empty() {
+            let count = suggestions.len();
+            let height = (count as u16).min(5).min(composer.y - log.y);
+            let menu = Rect::new(composer.x, composer.y - height, composer.width, height);
+            let offset = chat.editor.completion_offset(usize::from(height), count);
+            let rows = suggestions
+                .iter()
+                .enumerate()
+                .skip(offset)
+                .take(usize::from(height))
+                .map(|(index, item)| {
+                    let active = index + 1 == selected;
+                    let indicator = if active { " › " } else { "   " };
+                    let mut spans = vec![
+                        Span::raw(indicator),
+                        Span::raw(item.name.as_str()),
+                        Span::styled(item.parameter, secondary),
+                    ];
+                    if !item.description.is_empty() {
+                        spans.extend([Span::raw("  "), Span::raw(item.description)]);
+                    }
+                    let row = Line::from(spans);
+                    if active {
+                        row.style(Style::default().add_modifier(Modifier::REVERSED))
+                    } else {
+                        row
+                    }
+                })
+                .collect::<Vec<_>>();
+            frame.render_widget(Clear, menu);
+            frame.render_widget(Paragraph::new(rows).style(composer_style), menu);
+            if count > usize::from(height) {
+                let bar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                    .begin_symbol(None)
+                    .end_symbol(None)
+                    .track_style(rail)
+                    .thumb_style(secondary);
+                let mut state =
+                    ratatui::widgets::ScrollbarState::new(count - usize::from(height) + 1)
+                        .position(offset)
+                        .viewport_content_length(usize::from(height));
+                frame.render_stateful_widget(bar, menu, &mut state);
+            }
+            chat.completion_area = Some(menu);
+        }
         frame.set_cursor_position(Position::new(
             composer.x + 3 + cursor_column as u16,
             composer.y + 1 + cursor_line.saturating_sub(editor_offset) as u16,
@@ -278,11 +322,13 @@ fn wrap(mut line: &str, width: usize, words: bool) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+    use crossterm::event::{
+        KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    };
     use ratatui::{backend::TestBackend, Terminal};
     use serde_json::json;
 
-    use crate::loop_cmd::chat::{Entry, ReviewAction, Role};
+    use crate::loop_cmd::chat::{Entry, ReviewAction};
     use crate::loop_cmd::runtime::Event;
 
     fn draw_chat(chat: &mut Chat, width: u16, height: u16) -> String {
@@ -301,13 +347,79 @@ mod tests {
     }
 
     #[test]
+    fn presents_saved_markdown_blocks_once_in_order() {
+        let mut chat = Chat::new("test-project".into());
+        chat.presented = Some(0);
+        let event = |data| Event {
+            id: "test-event".into(),
+            turn_id: None,
+            session_id: None,
+            data,
+        };
+        let suffix = event(serde_json::json!({
+            "type": "lingua_stream_chunk",
+            "chunk": {"choices": [{"delta": {"content": "tail of a link"}}]},
+        }));
+        chat.show_event(&suffix, true);
+        assert!(!chat.present_next_block());
+        assert!(!draw_chat(&mut chat, 80, 30).contains("tail of a link"));
+
+        let saved = event(serde_json::json!({
+            "type": "messages",
+            "messages": [{
+                "role": "assistant",
+                "content": concat!(
+                    "## Summary\n\n",
+                    "| Name | Count |\n| --- | ---: |\n| Agent | 4 |\n\n",
+                    "1. [First trace][trace]\n2. Second trace\n\n",
+                    "[trace]: https://example.com/trace\n",
+                ),
+            }],
+        }));
+        chat.show_event(&saved, true);
+        assert!(chat.present_next_block());
+        let first = draw_chat(&mut chat, 80, 30);
+        assert!(first.contains("Summary"));
+        assert!(!first.contains("Count"));
+        assert!(!first.contains("trace"));
+
+        assert!(chat.present_next_block());
+        let second = draw_chat(&mut chat, 80, 30);
+        assert!(second.contains("Summary"));
+        assert!(second.contains("Count"));
+        assert!(second.contains("Agent"));
+        assert!(second.contains('┼'));
+        assert!(!second.contains("First trace"));
+
+        chat.show_event(&suffix, true);
+        assert!(chat.present_next_block());
+        let complete = draw_chat(&mut chat, 80, 30);
+        assert!(complete.contains("1. First trace"));
+        assert!(complete.contains("2. Second trace"));
+        assert!(!complete.contains("tail of a link"));
+        let rows: Vec<_> = complete.lines().collect();
+        let heading = rows.iter().position(|row| row.contains("Summary")).unwrap();
+        let first_item = rows
+            .iter()
+            .position(|row| row.contains("First trace"))
+            .unwrap();
+        assert_eq!(
+            rows[heading..first_item],
+            second
+                .lines()
+                .skip(heading)
+                .take(first_item - heading)
+                .collect::<Vec<_>>()
+        );
+        assert!(!chat.present_next_block());
+    }
+
+    #[test]
     fn draws_user_loop_and_tools_with_distinct_markers() {
         let mut chat = Chat::new("test-project".into());
-        chat.add(Entry::message(Role::User, "What changed?".into()));
-        chat.add(Entry::message(
-            Role::Loop,
-            "I checked the recent traces.".into(),
-        ));
+        chat.add(Entry::user("What changed?".into()));
+        chat.entries
+            .extend(Entry::reply("I checked the recent traces."));
         let tool_event = |id: &str, data| Event {
             id: id.into(),
             turn_id: None,
@@ -320,11 +432,35 @@ mod tests {
                 json!({
                     "type": "tool_requested",
                     "tool_call_id": "call-1",
-                    "request": {"function_name": "check_traces"},
+                    "request": {"function_name": "check_traces", "arguments": "test input"},
                 }),
             ),
-            false,
+            true,
         );
+        let running = draw_chat(&mut chat, 80, 26);
+        assert!(chat.transcript.animating());
+        let tool_row = running
+            .lines()
+            .position(|line| line.contains("check_traces"))
+            .unwrap();
+        assert!(running.lines().nth(tool_row - 1).unwrap().trim().is_empty());
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 4,
+            row: tool_row as u16,
+            modifiers: KeyModifiers::NONE,
+        };
+        chat.mouse(MouseEvent {
+            row: click.row - 1,
+            ..click
+        });
+        assert!(!draw_chat(&mut chat, 80, 26).contains("test input"));
+        chat.mouse(click);
+        let expanded = draw_chat(&mut chat, 80, 26);
+        assert!(expanded.lines().any(|line| line.trim() == "Input"));
+        assert!(expanded.lines().any(|line| line.trim() == "Output"));
+        assert!(expanded.contains("test input"));
+        assert!(expanded.contains("Running…"));
         chat.show_event(
             &tool_event(
                 "result",
@@ -334,16 +470,47 @@ mod tests {
                     "result": {"output": "raw payload"},
                 }),
             ),
+            true,
+        );
+        let completed = draw_chat(&mut chat, 80, 26);
+        assert!(completed.contains("✓ ⌄ check_traces"));
+        assert!(completed.contains("raw payload"));
+        assert!(!chat.transcript.animating());
+        chat.mouse(click);
+        chat.show_event(
+            &tool_event(
+                "request-2",
+                json!({
+                    "type": "tool_requested", "tool_call_id": "call-2",
+                    "request": {"function_name": "compare_latency"},
+                }),
+            ),
             false,
         );
-        let view = draw_chat(&mut chat, 80, 23);
-        assert!(view.contains("  ⠿⠿⠿⠭⠉ ⠉⠭⠿⠿⠿  test-project"));
-        assert!(view.contains("  ⠿⠿⠿⠭⠤ ⠤⠭⠿⠿⠿  Thread"));
-        assert!(draw_chat(&mut chat, 40, 23).contains("Loop  /  test-project"));
+        chat.show_event(
+            &tool_event(
+                "result-2",
+                json!({
+                    "type": "tool_result", "tool_call_id": "call-2",
+                    "result": {"isError": true, "error": "test failure"},
+                }),
+            ),
+            false,
+        );
+        let view = draw_chat(&mut chat, 80, 26);
+        assert!(view.starts_with(" ⣤⣿⣷⢰⣿⣧⡄ "));
+        assert!(view.contains(" ⣉⣿⠶⠰⢾⣏⡁ test-project"));
+        assert!(view.contains(" ⠛⣿⡿⠸⣿⡟⠃ Thread"));
+        assert!(draw_chat(&mut chat, 40, 23).starts_with("  test-project"));
         assert!(view.contains("▌ You"));
         assert!(view.contains("● Loop"));
-        assert!(view.contains("◇ Tool  check_traces"));
-        assert!(view.contains("Result received"));
+        assert!(view
+            .lines()
+            .zip(view.lines().skip(1))
+            .any(|(first, second)| first.starts_with(" ✓ › check_traces")
+                && second.starts_with(" × › compare_latency")));
+        assert!(!view.contains("Result received"));
+        assert!(!view.contains("Tool  "));
         assert!(view.contains("\n   Write a message…"));
         assert!(view.contains("Shift+Enter  newline"));
         assert!(!view.contains(" Message "));
@@ -355,7 +522,7 @@ mod tests {
     fn wheel_scrolls_the_transcript_and_control_end_returns_to_live_output() {
         let mut chat = Chat::new("test-project".into());
         for index in 0..20 {
-            chat.add(Entry::message(Role::Loop, format!("Reply {index}")));
+            chat.entries.extend(Entry::reply(&format!("Reply {index}")));
         }
         let wheel = |row| MouseEvent {
             kind: MouseEventKind::ScrollUp,
@@ -364,13 +531,74 @@ mod tests {
             modifiers: KeyModifiers::NONE,
         };
         let tail = draw_chat(&mut chat, 80, 15);
-        assert!(tail.contains("Reply 19"));
+        let rows: Vec<_> = tail.lines().collect();
+        assert!(rows[9].contains("Reply 19"));
+        assert!(rows[10].trim().is_empty());
+        assert!(rows[12].contains("Write a message…"));
+        let compact = draw_chat(&mut chat, 24, 9);
+        let rows: Vec<_> = compact.lines().collect();
+        assert!(rows[3].contains("Reply 19"));
+        assert!(rows[4].trim().is_empty());
+        assert!(rows[6].contains("Write a message…"));
+        draw_chat(&mut chat, 80, 15);
         chat.mouse(wheel(13));
         assert_eq!(draw_chat(&mut chat, 80, 15), tail);
         chat.mouse(wheel(7));
         assert!(!draw_chat(&mut chat, 80, 15).contains("Reply 19"));
         assert!(chat.navigation(KeyEvent::new(KeyCode::End, KeyModifiers::CONTROL)));
         assert_eq!(draw_chat(&mut chat, 80, 15), tail);
+    }
+
+    #[test]
+    fn slash_menu_overlays_the_gap_and_previews_the_selection() {
+        let mut chat = Chat::new("test-project".into());
+        chat.editor.insert("/h");
+        let draft = draw_chat(&mut chat, 80, 15);
+        assert!(draft
+            .lines()
+            .nth(10)
+            .unwrap()
+            .contains("/harness <HARNESS>"));
+        assert!(draft.lines().nth(12).unwrap().contains("/h "));
+        chat.editor
+            .completion_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        let selected = draw_chat(&mut chat, 80, 15);
+        assert!(selected.lines().nth(12).unwrap().contains("/help"));
+        chat.editor
+            .completion_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        let dismissed = draw_chat(&mut chat, 80, 15);
+        assert!(dismissed.lines().nth(10).unwrap().trim().is_empty());
+        assert!(dismissed.lines().nth(12).unwrap().contains("/h "));
+    }
+
+    #[test]
+    fn slash_menu_is_full_width_and_scrolls_without_a_draft_row() {
+        let mut chat = Chat::new("test-project".into());
+        chat.editor.insert("/");
+        let initial = draw_chat(&mut chat, 80, 15);
+        assert_eq!(chat.completion_area, Some(Rect::new(0, 6, 80, 5)));
+        assert!(!initial.contains("Current text"));
+        assert!(!initial.contains(" › /"));
+        assert!(!initial.contains("/quit"));
+
+        chat.mouse(MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 50,
+            row: 8,
+            modifiers: KeyModifiers::NONE,
+        });
+        let scrolled = draw_chat(&mut chat, 80, 15);
+        assert!(scrolled.lines().nth(10).unwrap().contains("/exit"));
+        assert!(!scrolled.contains(" › /"));
+
+        chat.editor
+            .completion_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        assert!(draw_chat(&mut chat, 80, 15).contains(" › /quit"));
+        chat.editor
+            .completion_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        let draft = draw_chat(&mut chat, 80, 15);
+        assert!(!draft.contains(" › /"));
+        assert!(draft.lines().nth(12).unwrap().starts_with("   / "));
     }
 
     #[test]

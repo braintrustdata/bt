@@ -1,4 +1,5 @@
 mod chat;
+mod models;
 mod output;
 mod runtime;
 mod trace;
@@ -173,7 +174,7 @@ impl Settings {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, ValueEnum)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
 enum Harness {
     #[default]
     Default,
