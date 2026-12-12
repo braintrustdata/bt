@@ -230,7 +230,7 @@ async fn follow(
         if progress.cursor != previous_cursor {
             delay = RECONNECT_DELAY;
         }
-        let watch = runtime.watch(thread, turn_id, progress.cursor.as_deref(), notify);
+        let watch = runtime.watch(thread, turn_id, progress.cursor.as_deref());
         if let Ok(Err(error)) = tokio::time::timeout(WATCH_REFRESH, watch).await {
             if !retryable(&error) {
                 // The final event can become durable while the watch is closing.

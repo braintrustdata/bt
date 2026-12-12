@@ -3,7 +3,7 @@ use braintrust_sdk_rust::api::backend::HttpError;
 use futures_util::StreamExt;
 use reqwest::{Client, Method, Response, Url};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::http::{build_http_client_from_builder, ApiClient, DEFAULT_HTTP_TIMEOUT};
@@ -129,13 +129,52 @@ impl Runtime {
         self.get(url).await.context("read Loop thread events")
     }
 
+    pub(super) async fn thread_config(
+        &self,
+        thread: &ThreadRef,
+        event_type: &str,
+    ) -> Result<Option<Value>> {
+        let mut url = self.thread_endpoint(thread, &["event"])?;
+        url.query_pairs_mut()
+            .append_pair("direction", "desc")
+            .append_pair("limit", "1")
+            .append_pair("event_type", event_type);
+        let page: EventPage = self
+            .get(url)
+            .await
+            .context("read saved Loop thread settings")?;
+        Ok(page
+            .events
+            .into_iter()
+            .find(|event| {
+                event
+                    .custom_kind()
+                    .is_some_and(|kind| event_type_alias(kind) == event_type)
+            })
+            .and_then(|event| event.data.get("payload").cloned()))
+    }
+
+    pub(super) async fn save_thread_config(
+        &self,
+        thread: &ThreadRef,
+        selection: Selection<'_>,
+    ) -> Result<()> {
+        let url = self.thread_endpoint(thread, &["event"])?;
+        let _: Value = self.post(url, &json!({"data": [
+            {"type": "custom", "event_type": "agent_runtime.thread_harness",
+                "payload": {"harness": selection.harness.unwrap_or("codex")}},
+            {"type": "custom", "event_type": "thread_model_config",
+                "payload": {"action": "set", "model": selection.model, "endpoint_name": selection.endpoint_name}},
+        ]})).await.context("save Loop thread settings")?;
+        Ok(())
+    }
+
     /// The stream wakes the waiter. Durable events determine the turn result.
     pub(super) async fn watch(
         &self,
         thread: &ThreadRef,
         turn_id: &str,
         after: Option<&str>,
-        notify: &mut impl FnMut(&Event),
     ) -> Result<()> {
         let mut url = self.thread_endpoint(thread, &["event", "watch"])?;
         if let Some(after) = after {
@@ -175,11 +214,10 @@ impl Runtime {
                         "exo_event" => {
                             let event: Event = serde_json::from_str(&frame.data)
                                 .context("decode Loop watch event")?;
-                            if event.turn_id.as_deref() == Some(turn_id) {
-                                if event.kind() != "lingua_stream_chunk" {
-                                    return Ok(());
-                                }
-                                notify(&event);
+                            if event.turn_id.as_deref() == Some(turn_id)
+                                && event.kind() != "lingua_stream_chunk"
+                            {
+                                return Ok(());
                             }
                         }
                         "error" => bail!("Loop event stream failed: {}", frame.data),
@@ -259,6 +297,14 @@ impl Runtime {
     }
 }
 
+fn event_type_alias(kind: &str) -> &str {
+    match kind {
+        "conversation_model_config" => "thread_model_config",
+        "agent_runtime.conversation_harness" => "agent_runtime.thread_harness",
+        kind => kind,
+    }
+}
+
 async fn checked(response: Response) -> Result<Response> {
     let status = response.status();
     if !status.is_success() {
@@ -296,7 +342,7 @@ pub(super) struct ThreadPage {
     pub next_cursor: Option<String>,
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 pub(super) struct Selection<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub harness: Option<&'a str>,
