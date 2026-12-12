@@ -17,7 +17,7 @@ eula = false
 [dependencies]
 actix-web = "4.11.0"
 anyhow = "1.0.89"
-braintrust-sdk-rust = { git = "https://github.com/braintrustdata/braintrust-sdk-rust", rev = "69daa211b66ad29850b3d63315fcdd1b9f853961" }
+braintrust-sdk-rust = { git = "https://github.com/braintrustdata/braintrust-sdk-rust", rev = "12e809bbc4d9fb251c5ccd58254f4b03fbfe93b1" }
 bt-daemon = { git = "https://github.com/braintrustdata/braintrust-coding-agent-plugins", rev = "c20f62d6ea0a2132aa5b6a286978a5c509a8b368" }
 async-trait = "0.1"
 clap = { version = "4.5.20", features = ["derive", "env", "string"] }
