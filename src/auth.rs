@@ -17,7 +17,7 @@ use std::time::Duration;
 use actix_web::{dev::ServerHandle, web, App, HttpResponse, HttpServer};
 use anyhow::{bail, Context, Result};
 use base64::Engine as _;
-use braintrust_sdk_rust::{BraintrustClient, LoginState};
+use braintrust_sdk_rust::BraintrustClient;
 use chrono::{DateTime, Months, Utc};
 use clap::Args;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
@@ -59,9 +59,13 @@ pub(crate) fn env_test_lock() -> &'static futures_util::lock::Mutex<()> {
     LOCK.get_or_init(|| futures_util::lock::Mutex::new(()))
 }
 
+/// The credentials, organization and endpoints a command authenticates with.
 #[derive(Clone)]
 pub struct LoginContext {
-    pub login: LoginState,
+    pub api_key: String,
+    /// Empty when the login was built from stored auth without validation.
+    pub org_id: String,
+    pub org_name: String,
     pub api_url: String,
     pub app_url: String,
     pub profile: Option<String>,
@@ -251,11 +255,7 @@ pub(crate) async fn resolve_org_options(base: &BaseArgs) -> Result<OrgOptions> {
         .unwrap_or_else(|| DEFAULT_APP_URL.to_string());
     let api_key = match auth.api_key.clone() {
         Some(api_key) => api_key,
-        None => login(base)
-            .await?
-            .login
-            .api_key()
-            .context("login state missing API key")?,
+        None => login(base).await?.api_key,
     };
 
     let mut orgs = fetch_login_orgs(&api_key, &app_url).await?;
@@ -296,17 +296,10 @@ impl OrgOptions {
         )
         .to_string();
 
-        let login = LoginState::new();
-        login.set(
-            self.api_key.clone(),
-            org.id.clone(),
-            org.name.clone(),
-            api_url.clone(),
-            app_url.clone(),
-        );
-
         let ctx = LoginContext {
-            login,
+            api_key: self.api_key.clone(),
+            org_id: org.id.clone(),
+            org_name: org.name.clone(),
             api_url,
             app_url,
             profile: self.auth.profile.clone(),
@@ -566,7 +559,7 @@ pub async fn login_read_only(base: &BaseArgs) -> Result<LoginContext> {
     }
 
     let ctx = fast_login(base).await?;
-    if ctx.login.org_name().unwrap_or_default().trim().is_empty() {
+    if ctx.org_name.trim().is_empty() {
         login(base).await
     } else {
         Ok(ctx)
@@ -591,17 +584,10 @@ pub async fn fast_login(base: &BaseArgs) -> Result<LoginContext> {
         .clone()
         .unwrap_or_else(|| DEFAULT_APP_URL.to_string());
 
-    let login = LoginState::new();
-    login.set(
-        api_key,
-        String::new(),
-        org_name,
-        api_url.clone(),
-        app_url.clone(),
-    );
-
     Ok(LoginContext {
-        login,
+        api_key,
+        org_id: String::new(),
+        org_name,
         api_url,
         app_url,
         profile: auth.profile,
@@ -637,9 +623,13 @@ pub async fn login(base: &BaseArgs) -> Result<LoginContext> {
     if let Some(api_url) = &auth.api_url {
         builder = builder.api_url(api_url);
     }
-    if let Some(app_url) = &auth.app_url {
-        builder = builder.app_url(app_url);
-    }
+    // Log in against the app URL this context reports, rather than one the SDK
+    // would find in a `.env.braintrust` file.
+    let app_url = auth
+        .app_url
+        .clone()
+        .unwrap_or_else(|| DEFAULT_APP_URL.to_string());
+    builder = builder.app_url(&app_url);
     if let Some(org_name) = &auth.org_name {
         builder = builder.org_name(org_name);
     }
@@ -656,13 +646,10 @@ pub async fn login(base: &BaseArgs) -> Result<LoginContext> {
         .api_url()
         .unwrap_or_else(|| DEFAULT_API_URL.to_string());
 
-    let app_url = auth
-        .app_url
-        .clone()
-        .unwrap_or_else(|| DEFAULT_APP_URL.to_string());
-
     let ctx = LoginContext {
-        login,
+        api_key: login.api_key().unwrap_or(api_key),
+        org_id: login.org_id().unwrap_or_default(),
+        org_name: login.org_name().unwrap_or_default(),
         api_url,
         app_url,
         profile: auth.profile,
@@ -802,13 +789,7 @@ fn ai_provider_key_staleness_warning_message(secret_name: &str) -> String {
 }
 
 async fn maybe_warn_ai_provider_key_staleness(base: &BaseArgs, ctx: &LoginContext) {
-    if base.json
-        || ui::is_quiet()
-        || ctx
-            .login
-            .org_id()
-            .is_none_or(|org_id| org_id.trim().is_empty())
-    {
+    if base.json || ui::is_quiet() || ctx.org_id.trim().is_empty() {
         return;
     }
     if AI_PROVIDER_KEY_STALENESS_WARNED.swap(true, Ordering::Relaxed) {
@@ -819,16 +800,13 @@ async fn maybe_warn_ai_provider_key_staleness(base: &BaseArgs, ctx: &LoginContex
 }
 
 async fn warn_ai_provider_key_staleness(ctx: &LoginContext) -> Result<()> {
-    let org_id = ctx
-        .login
-        .org_id()
-        .context("login state missing organization id")?;
+    let org_id = ctx.org_id.as_str();
     let now = Utc::now();
     let mut state = load_ai_provider_warning_state();
-    if !should_check_ai_provider_key_staleness(&state, &org_id, now) {
+    if !should_check_ai_provider_key_staleness(&state, org_id, now) {
         return Ok(());
     }
-    record_ai_provider_key_staleness_check(&mut state, &org_id, now);
+    record_ai_provider_key_staleness_check(&mut state, org_id, now);
     let _ = save_ai_provider_warning_state(&state);
 
     let client = crate::http::ApiClient::new(ctx)?;
@@ -839,7 +817,7 @@ async fn warn_ai_provider_key_staleness(ctx: &LoginContext) -> Result<()> {
         }
         Err(error) => return Err(error).context("failed to fetch AI provider secrets"),
     };
-    let stale = stale_ai_provider_secrets(&org_id, &secrets, now);
+    let stale = stale_ai_provider_secrets(org_id, &secrets, now);
     if stale.is_empty() {
         return Ok(());
     }
@@ -5650,9 +5628,9 @@ mod tests {
         assert_eq!(ctx.api_url, "https://api.explicit.example");
         assert_eq!(ctx.app_url, DEFAULT_APP_URL);
         assert_eq!(ctx.profile.as_deref(), Some("test-profile"));
-        assert_eq!(ctx.login.api_key().as_deref(), Some("sk-test"));
-        assert_eq!(ctx.login.org_id().as_deref(), Some("org_123"));
-        assert_eq!(ctx.login.org_name().as_deref(), Some("test-org"));
+        assert_eq!(ctx.api_key, "sk-test");
+        assert_eq!(ctx.org_id, "org_123");
+        assert_eq!(ctx.org_name, "test-org");
 
         let discovered = org_options(None)
             .login_context(&base, &available_org(Some("https://api.org.example")))
@@ -5692,8 +5670,8 @@ mod tests {
             .await
             .expect("fast path should succeed");
 
-        assert_eq!(ctx.login.org_name().as_deref(), Some("acme"));
-        assert_eq!(ctx.login.org_id().as_deref(), Some(""));
+        assert_eq!(ctx.org_name, "acme");
+        assert_eq!(ctx.org_id, "");
         assert_eq!(ctx.api_url, "not-a-valid-url");
     }
 
@@ -5752,8 +5730,8 @@ mod tests {
             .await
             .expect("fast path should succeed with cfg org");
 
-        assert_eq!(ctx.login.api_key().as_deref(), Some("acme-secret"));
-        assert_eq!(ctx.login.org_name().as_deref(), Some("acme-org"));
+        assert_eq!(ctx.api_key, "acme-secret");
+        assert_eq!(ctx.org_name, "acme-org");
         assert_eq!(ctx.api_url, "https://api.acme.example");
         assert_eq!(ctx.app_url, "https://www.acme.example");
     }
@@ -5771,7 +5749,7 @@ mod tests {
             .await
             .expect("fast path should succeed");
 
-        assert_eq!(ctx.login.org_name().as_deref(), Some("acme"));
+        assert_eq!(ctx.org_name, "acme");
         assert_eq!(ctx.api_url, DEFAULT_API_URL);
         assert_eq!(ctx.app_url, DEFAULT_APP_URL);
     }

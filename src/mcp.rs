@@ -196,10 +196,7 @@ pub async fn run(base: BaseArgs, args: McpArgs) -> Result<()> {
 
 async fn discover_tools(base: &BaseArgs) -> Result<(McpSession, Vec<Tool>)> {
     let auth = auth::fast_login(base).await?;
-    let api_key = auth
-        .login
-        .api_key()
-        .context("login state missing API key")?;
+    let api_key = auth.api_key;
     let mut client = McpSession::new(&auth.api_url, &api_key, "bt", env!("CARGO_PKG_VERSION"))?;
     client.initialize().await?;
     let tools = client.list_tools().await?;
