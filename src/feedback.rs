@@ -52,10 +52,7 @@ pub async fn run(base: BaseArgs, args: FeedbackArgs) -> Result<()> {
         arguments["context"] = context;
     }
     let auth = auth::fast_login(&base).await?;
-    let api_key = auth
-        .login
-        .api_key()
-        .context("login state missing API key")?;
+    let api_key = auth.api_key;
     let mut client = McpSession::new(&auth.api_url, &api_key, "bt", env!("CARGO_PKG_VERSION"))?;
     client.initialize().await?;
     let result = client

@@ -1527,17 +1527,10 @@ fn build_api_key_login_context(
         .app_url
         .clone()
         .unwrap_or_else(|| DEFAULT_APP_URL.to_string());
-    let login = braintrust_sdk_rust::LoginState::new();
-    let _ = login.set(
-        api_key.to_string(),
-        org.id.clone(),
-        org.name.clone(),
-        api_url.clone(),
-        app_url.clone(),
-    );
-
     LoginContext {
-        login,
+        api_key: api_key.to_string(),
+        org_id: org.id.clone(),
+        org_name: org.name.clone(),
         api_url,
         app_url,
         profile: None,
@@ -5312,17 +5305,10 @@ mod tests {
         org_id: &str,
         org_name: &str,
     ) -> LoginContext {
-        let login = braintrust_sdk_rust::LoginState::new();
-        let _ = login.set(
-            "test-api-key".to_string(),
-            org_id.to_string(),
-            org_name.to_string(),
-            api_url.clone(),
-            app_url.clone(),
-        );
-
         LoginContext {
-            login,
+            api_key: "test-api-key".to_string(),
+            org_id: org_id.to_string(),
+            org_name: org_name.to_string(),
             api_url,
             app_url,
             profile: None,
