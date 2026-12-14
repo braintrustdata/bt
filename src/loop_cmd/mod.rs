@@ -219,7 +219,8 @@ pub async fn run(mut base: BaseArgs, args: LoopArgs) -> Result<()> {
     };
     let read_only = matches!(command, Command::List(_) | Command::View(_));
     let ctx = resolve_project_command_context_with_auth_mode(&base, read_only).await?;
-    let runtime = Runtime::new(&ctx.client, args.runtime_url.as_deref())?;
+    let routes = ctx.client.routes(base.login.custom_ca_pem.as_deref())?;
+    let runtime = Runtime::new(&ctx.client, routes.clone(), args.runtime_url.as_deref())?;
     let agent = with_spinner("Resolving Loop project...", runtime.agent(ctx.project.id)).await?;
     let client = ProjectLoop {
         ctx,
@@ -228,7 +229,7 @@ pub async fn run(mut base: BaseArgs, args: LoopArgs) -> Result<()> {
         structured: base.json,
     };
     match command {
-        Command::Chat(args) => chat::run(&client, args).await,
+        Command::Chat(args) => chat::run(&client, routes, args).await,
         Command::List(args) => {
             let page = client
                 .runtime
@@ -335,6 +336,7 @@ impl ProjectLoop {
             &thread,
             &submission.turn.id,
             args.wait.timeout,
+            turn::Progress::default(),
             |event| {
                 if event.custom_kind() == Some("agent_runtime.approval_requested") {
                     eprintln!("Loop is waiting for human review. Open {dashboard}");

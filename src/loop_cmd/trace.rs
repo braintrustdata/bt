@@ -44,30 +44,26 @@ impl TraceParentState {
             TraceParentConfig::None => Ok(None),
             TraceParentConfig::Explicit(parent) => Ok(Some(parent.clone())),
             TraceParentConfig::ExplicitProjectName(project_name) => {
-                if self.logging_session.is_none() {
-                    let project = get_project_by_name(&ctx.client, project_name)
-                        .await
-                        .with_context(|| {
-                            format!("failed to load trace parent project '{project_name}'")
-                        })?
-                        .ok_or_else(|| {
-                            anyhow!("trace parent project '{project_name}' not found")
-                        })?;
-                    let session =
-                        LoopLoggingSession::start(&ctx.client, ctx, &project.id.to_string(), input)
-                            .await?;
-                    self.logging_session = Some(session);
-                }
-                Ok(self
-                    .logging_session
-                    .as_ref()
-                    .map(|session| session.parent().to_string()))
+                let project = get_project_by_name(&ctx.client, project_name)
+                    .await
+                    .with_context(|| {
+                        format!("failed to load trace parent project '{project_name}'")
+                    })?
+                    .ok_or_else(|| anyhow!("trace parent project '{project_name}' not found"))?;
+                // Each turn owns its root so detaching cannot leave an earlier
+                // turn's end timestamp on a trace that is still running.
+                let session =
+                    LoopLoggingSession::start(&ctx.client, ctx, &project.id.to_string(), input)
+                        .await?;
+                let parent = session.parent().to_owned();
+                self.logging_session = Some(session);
+                Ok(Some(parent))
             }
         }
     }
 
-    pub(super) async fn update_turn_end(&self, client: &ApiClient) {
-        if let Some(logging_session) = &self.logging_session {
+    pub(super) async fn update_turn_end(&mut self, client: &ApiClient) {
+        if let Some(logging_session) = self.logging_session.take() {
             if let Err(err) = logging_session.update_end_time(client).await {
                 warn_loop_logging_failure(&err, "the root trace span end time may be stale");
             }

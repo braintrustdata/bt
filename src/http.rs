@@ -1,11 +1,13 @@
-//! API access and transport configuration for unrelated downloads.
+//! Shared Braintrust API access and transport configuration.
 use crate::auth::LoginContext;
 use anyhow::{Context, Result};
 pub use braintrust_sdk_rust::api::backend::btql::{BtqlOptions, Pagination};
 pub use braintrust_sdk_rust::api::backend::{
     BtqlResponse, OperationOptions, ResponseParseError, RetryReason,
 };
-use reqwest::ClientBuilder;
+use reqwest::{Client, ClientBuilder, Response, Url};
+use serde::{de::DeserializeOwned, Serialize};
+use std::ffi::OsStr;
 use std::time::Duration;
 pub const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 pub const BT_USER_AGENT: &str = concat!("bt-cli/", env!("CARGO_PKG_VERSION"));
@@ -56,6 +58,99 @@ impl ApiClient {
     }
     pub fn app_url(&self) -> &str {
         &self.1
+    }
+
+    /// Shared transport for Braintrust routes outside the SDK's generated API.
+    pub(crate) fn routes(&self, custom_ca_pem: Option<&OsStr>) -> Result<ApiRoutes> {
+        let mut builder = configured_http_builder(
+            Client::builder()
+                .connect_timeout(DEFAULT_HTTP_TIMEOUT)
+                .redirect(reqwest::redirect::Policy::none()),
+        );
+        if let Some(pem) = custom_ca_pem {
+            let pem = pem
+                .to_str()
+                .context("BRAINTRUST_CUSTOM_CA_BUNDLE must contain valid UTF-8 PEM data")?;
+            let roots = reqwest::Certificate::from_pem_bundle(pem.as_bytes())
+                .context("invalid BRAINTRUST_CUSTOM_CA_BUNDLE")?;
+            anyhow::ensure!(
+                !roots.is_empty(),
+                "BRAINTRUST_CUSTOM_CA_BUNDLE contains no PEM certificates"
+            );
+            for root in roots {
+                builder = builder.add_root_certificate(root);
+            }
+        }
+        Ok(ApiRoutes {
+            http: builder
+                .build()
+                .context("build Braintrust route transport")?,
+            token: self.api_key().into(),
+            timeout: DEFAULT_HTTP_TIMEOUT,
+        })
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct ApiRoutes {
+    http: Client,
+    token: String,
+    timeout: Duration,
+}
+
+impl ApiRoutes {
+    pub(crate) fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    pub(crate) async fn get<T: DeserializeOwned>(&self, url: Url) -> Result<T> {
+        self.json(self.http.get(url).bearer_auth(&self.token)).await
+    }
+
+    pub(crate) async fn get_public<T: DeserializeOwned>(&self, url: &str) -> Result<T> {
+        self.json(self.http.get(url)).await
+    }
+
+    pub(crate) async fn post<T: DeserializeOwned>(
+        &self,
+        url: Url,
+        body: &impl Serialize,
+    ) -> Result<T> {
+        self.json(self.http.post(url).bearer_auth(&self.token).json(body))
+            .await
+    }
+
+    pub(crate) async fn event_stream(&self, url: Url) -> Result<Response> {
+        let response = self
+            .http
+            .get(url)
+            .bearer_auth(&self.token)
+            .header(reqwest::header::ACCEPT, "text/event-stream")
+            .header(reqwest::header::ACCEPT_ENCODING, "identity")
+            .send()
+            .await?;
+        Self::checked(response).await
+    }
+
+    async fn json<T: DeserializeOwned>(&self, request: reqwest::RequestBuilder) -> Result<T> {
+        Self::checked(request.timeout(self.timeout).send().await?)
+            .await?
+            .json()
+            .await
+            .context("decode Braintrust API response")
+    }
+
+    async fn checked(response: Response) -> Result<Response> {
+        let status = response.status();
+        if !status.is_success() {
+            return Err(braintrust_sdk_rust::api::backend::HttpError::new(
+                status,
+                response.text().await?,
+            )
+            .into());
+        }
+        Ok(response)
     }
 }
 

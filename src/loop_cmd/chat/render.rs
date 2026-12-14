@@ -602,6 +602,91 @@ mod tests {
     }
 
     #[test]
+    fn reopening_restores_only_pending_approvals_and_appends_new_events_once() {
+        let mut chat = Chat::new("test-project".into());
+        let event = |id: &str, data| Event {
+            id: id.into(),
+            turn_id: Some("turn".into()),
+            session_id: Some("session".into()),
+            data,
+        };
+        let approval = |id: &str| {
+            event(
+                id,
+                json!({"type": "custom",
+                    "event_type": "agent_runtime.approval_requested",
+                    "payload": {"approval_id": id, "tool_name": "test-tool"}}),
+            )
+        };
+        let message = |id: &str, content: &str| {
+            event(
+                id,
+                json!({"type": "messages",
+                    "messages": [{"role": "assistant", "content": content}]}),
+            )
+        };
+        let snapshot = message("in-snapshot", "Original answer");
+        let events = [
+            approval("decided"),
+            event(
+                "response",
+                json!({"type": "custom",
+                "event_type": "agent_runtime.approval_response",
+                "payload": {"approval_id": "decided"}}),
+            ),
+            approval("waiting"),
+            snapshot.clone(),
+            message("after-snapshot", "New answer"),
+        ];
+        chat.restore_history(&[snapshot], "turn", &events, true);
+        chat.busy = true;
+        let view = draw_chat(&mut chat, 80, 30);
+        assert_eq!(view.matches("Original answer").count(), 1);
+        assert_eq!(view.matches("New answer").count(), 1);
+        assert!(view.find("Original answer").unwrap() < view.find("New answer").unwrap());
+        assert!(view.contains("1 awaiting review"));
+        assert_eq!(chat.turn.as_deref(), Some("turn"));
+        assert!(chat.pending.contains_key("waiting"));
+        assert!(!chat.pending.contains_key("decided"));
+    }
+
+    #[test]
+    fn switching_from_pi_exposes_discovered_codex_models() {
+        use crate::loop_cmd::chat::{apply_discovery, choose_default, slash_command};
+        use crate::loop_cmd::models::{ModelChoice, ModelDiscovery};
+        use crate::loop_cmd::{Harness, Settings};
+
+        let mut chat = Chat::new("test-project".into());
+        let mut settings = Settings {
+            harness: Harness::Pi,
+            model: None,
+            endpoint: None,
+            trace_parent: None,
+        };
+        let model = ModelChoice {
+            model: "test-codex-model".into(),
+            endpoint: None,
+        };
+        assert!(apply_discovery(
+            Ok(Ok(ModelDiscovery {
+                choices: vec![model.clone()],
+                default: Some(model)
+            })),
+            &mut chat,
+            &mut settings,
+            true,
+        )
+        .is_none());
+        assert!(settings.model.is_none());
+        chat.editor.insert("/model test");
+        assert!(!draw_chat(&mut chat, 80, 20).contains("test-codex-model"));
+        slash_command(&mut settings, &mut chat, "/harness codex").unwrap();
+        assert!(draw_chat(&mut chat, 80, 20).contains("test-codex-model"));
+        choose_default(&chat, &mut settings);
+        assert_eq!(settings.model.as_deref(), Some("test-codex-model"));
+    }
+
+    #[test]
     fn approval_requires_a_visible_review_then_a_decision() {
         let mut chat = Chat::new("test-project".into());
         chat.busy = true;

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fmt;
 use std::time::Duration;
 
@@ -112,7 +113,7 @@ impl fmt::Display for TurnFailure {
 impl std::error::Error for TurnFailure {}
 
 #[derive(Default)]
-struct Progress {
+pub(super) struct Progress {
     cursor: Option<String>,
     answer: Option<String>,
     error: Option<String>,
@@ -149,7 +150,7 @@ impl Progress {
         self.cursor = Some(event.id);
     }
 
-    fn outcome(&self) -> Option<Status> {
+    pub(super) fn outcome(&self) -> Option<Status> {
         if self.ended {
             Some(if self.canceled {
                 Status::Canceled
@@ -164,14 +165,57 @@ impl Progress {
     }
 }
 
+/// Identify the latest open turn from a newest-first history page.
+pub(super) fn open_turn(events: &[Event]) -> Option<&str> {
+    let settled: HashSet<_> = events
+        .iter()
+        .filter(|event| matches!(event.kind(), "turn_ended" | "error"))
+        .filter_map(|event| event.turn_id.as_deref())
+        .collect();
+    events
+        .iter()
+        .filter_map(|event| event.turn_id.as_deref())
+        .find(|turn_id| !settled.contains(turn_id))
+}
+
+/// Restore the active turn, reading older events if the transcript page starts mid-turn.
+pub(super) async fn restore(
+    runtime: &Runtime,
+    thread: &ThreadRef,
+    turn_id: &str,
+    history: &[Event],
+) -> Result<(Progress, Vec<Event>)> {
+    let mut progress = Progress::default();
+    let mut events = Vec::new();
+    if history
+        .iter()
+        .any(|event| event.kind() == "turn_started" && event.turn_id.as_deref() == Some(turn_id))
+    {
+        for event in history
+            .iter()
+            .rev()
+            .filter(|event| event.turn_id.as_deref() == Some(turn_id))
+        {
+            progress.observe(event.clone());
+            events.push(event.clone());
+        }
+    } else {
+        catch_up(runtime, thread, turn_id, &mut progress, &mut |event| {
+            events.push(event.clone());
+        })
+        .await?;
+    }
+    Ok((progress, events))
+}
+
 pub(super) async fn wait(
     runtime: &Runtime,
     thread: &ThreadRef,
     turn_id: &str,
     timeout: Option<Duration>,
+    mut progress: Progress,
     mut notify: impl FnMut(&Event),
 ) -> Report {
-    let mut progress = Progress::default();
     let mut interrupt = std::pin::pin!(tokio::signal::ctrl_c());
     let deadline = async {
         match timeout {

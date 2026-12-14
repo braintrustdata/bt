@@ -1,26 +1,26 @@
 use anyhow::{bail, Context, Result};
-use braintrust_sdk_rust::api::backend::HttpError;
 use futures_util::StreamExt;
-use reqwest::{Client, Method, Response, Url};
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use reqwest::Url;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::http::{build_http_client_from_builder, ApiClient, DEFAULT_HTTP_TIMEOUT};
+use crate::http::{ApiClient, ApiRoutes};
 
 const AGENT_SLUG: &str = "loop-chat";
 const MAX_SSE_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
-// Loop is outside the pinned SDK's public API. Use bt's TLS configuration
-// and the selected ApiClient's credential until the SDK exposes its transport.
 pub(super) struct Runtime {
-    http: Client,
+    api: ApiRoutes,
     url: Url,
-    token: String,
 }
 
 impl Runtime {
-    pub(super) fn new(api: &ApiClient, override_url: Option<&str>) -> Result<Self> {
+    pub(super) fn new(
+        api: &ApiClient,
+        routes: ApiRoutes,
+        override_url: Option<&str>,
+    ) -> Result<Self> {
         let default_url = format!("{}/loop/runtime", api.base_url().trim_end_matches('/'));
         let mut url = Url::parse(override_url.unwrap_or(&default_url).trim())
             .context("invalid Loop runtime URL")?;
@@ -36,16 +36,7 @@ impl Runtime {
         url.path_segments_mut()
             .map_err(|()| anyhow::anyhow!("invalid Loop runtime base URL"))?
             .pop_if_empty();
-        let http = build_http_client_from_builder(
-            Client::builder()
-                .connect_timeout(DEFAULT_HTTP_TIMEOUT)
-                .redirect(reqwest::redirect::Policy::none()),
-        )?;
-        Ok(Self {
-            http,
-            url,
-            token: api.api_key().into(),
-        })
+        Ok(Self { api: routes, url })
     }
 
     pub(super) async fn agent(&self, project: Uuid) -> Result<Agent> {
@@ -54,6 +45,7 @@ impl Runtime {
             .append_pair("project_id", &project.to_string())
             .append_pair("slug", AGENT_SLUG);
         let result: Agents = self
+            .api
             .get(url)
             .await
             .context("resolve the project Loop agent")?;
@@ -77,7 +69,7 @@ impl Runtime {
         if let Some(cursor) = cursor {
             url.query_pairs_mut().append_pair("cursor", cursor);
         }
-        self.get(url).await.context("list Loop threads")
+        self.api.get(url).await.context("list Loop threads")
     }
 
     pub(super) async fn create(
@@ -88,6 +80,7 @@ impl Runtime {
     ) -> Result<Thread> {
         let url = self.endpoint(&["agent", &agent.id.to_string(), "thread"])?;
         let created: Created = self
+            .api
             .post(
                 url,
                 &CreateThread {
@@ -107,7 +100,7 @@ impl Runtime {
         body: &SubmitTurn<'_>,
     ) -> Result<Submission> {
         let url = self.thread_endpoint(thread, &["turn"])?;
-        self.post(url, body).await.context("submit Loop turn")
+        self.api.post(url, body).await.context("submit Loop turn")
     }
 
     pub(super) async fn events(
@@ -126,7 +119,7 @@ impl Runtime {
             params.append_pair("turn_id", turn);
         }
         drop(params);
-        self.get(url).await.context("read Loop thread events")
+        self.api.get(url).await.context("read Loop thread events")
     }
 
     pub(super) async fn thread_config(
@@ -140,6 +133,7 @@ impl Runtime {
             .append_pair("limit", "1")
             .append_pair("event_type", event_type);
         let page: EventPage = self
+            .api
             .get(url)
             .await
             .context("read saved Loop thread settings")?;
@@ -160,7 +154,7 @@ impl Runtime {
         selection: Selection<'_>,
     ) -> Result<()> {
         let url = self.thread_endpoint(thread, &["event"])?;
-        let _: Value = self.post(url, &json!({"data": [
+        let _: Value = self.api.post(url, &json!({"data": [
             {"type": "custom", "event_type": "agent_runtime.thread_harness",
                 "payload": {"harness": selection.harness.unwrap_or("codex")}},
             {"type": "custom", "event_type": "thread_model_config",
@@ -180,13 +174,7 @@ impl Runtime {
         if let Some(after) = after {
             url.query_pairs_mut().append_pair("after", after);
         }
-        let response = self
-            .request(Method::GET, url)
-            .header(reqwest::header::ACCEPT, "text/event-stream")
-            .header(reqwest::header::ACCEPT_ENCODING, "identity")
-            .send()
-            .await?;
-        let response = checked(response).await?;
+        let response = self.api.event_stream(url).await?;
         let content_type = response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
@@ -239,40 +227,10 @@ impl Runtime {
         approval: &ApprovalResponse<'_>,
     ) -> Result<ApprovalAcknowledgment> {
         let url = self.thread_endpoint(thread, &["turn", turn_id, "approval-response"])?;
-        self.post(url, approval)
+        self.api
+            .post(url, approval)
             .await
             .context("submit Loop approval decision")
-    }
-
-    fn request(&self, method: Method, url: Url) -> reqwest::RequestBuilder {
-        self.http.request(method, url).bearer_auth(&self.token)
-    }
-
-    async fn get<T: DeserializeOwned>(&self, url: Url) -> Result<T> {
-        let response = self
-            .request(Method::GET, url)
-            .timeout(DEFAULT_HTTP_TIMEOUT)
-            .send()
-            .await?;
-        checked(response)
-            .await?
-            .json()
-            .await
-            .context("decode Loop response")
-    }
-
-    async fn post<T: DeserializeOwned>(&self, url: Url, body: &impl Serialize) -> Result<T> {
-        let response = self
-            .request(Method::POST, url)
-            .timeout(DEFAULT_HTTP_TIMEOUT)
-            .json(body)
-            .send()
-            .await?;
-        checked(response)
-            .await?
-            .json()
-            .await
-            .context("decode Loop response")
     }
 
     fn endpoint(&self, path: &[&str]) -> Result<Url> {
@@ -303,14 +261,6 @@ fn event_type_alias(kind: &str) -> &str {
         "agent_runtime.conversation_harness" => "agent_runtime.thread_harness",
         kind => kind,
     }
-}
-
-async fn checked(response: Response) -> Result<Response> {
-    let status = response.status();
-    if !status.is_success() {
-        return Err(HttpError::new(status, response.text().await?).into());
-    }
-    Ok(response)
 }
 
 #[derive(Debug, Deserialize)]

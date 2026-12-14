@@ -5,9 +5,7 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::http::{build_http_client_from_builder, ApiClient};
-
-use super::Harness;
+use crate::http::{ApiClient, ApiRoutes};
 
 // The dashboard constrains Codex to these model families and data-plane versions.
 const CODEX_MODELS: [(&str, u32); 9] = [
@@ -92,60 +90,24 @@ struct Version {
     ff_version: Option<u32>,
 }
 
-pub(super) async fn discover(
-    client: ApiClient,
-    harness: Harness,
-    endpoint: Option<String>,
-) -> Result<ModelDiscovery> {
-    // These dashboard routes are outside the pinned generated client. Use the
-    // authenticated app URL, never the browser-link override or runtime override.
-    let http = build_http_client_from_builder(
-        reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::none()),
-    )?;
+pub(super) async fn discover(client: ApiClient, routes: ApiRoutes) -> Result<ModelDiscovery> {
+    let routes = routes.with_timeout(Duration::from_secs(10));
+    // Use the authenticated app URL for dashboard actions.
     let app = client.app_url().trim_end_matches('/');
-    let action = |name: &str, arguments: Value| {
-        http.post(format!("{app}/api/actions/{name}"))
-            .bearer_auth(client.api_key())
-            .json(&json!({
-                "auth_info": {"org_name": client.org_name()},
-                "function_args": arguments,
-            }))
-    };
+    let user_url = reqwest::Url::parse(&format!("{app}/api/actions/getUserContext"))?;
+    let provider_url = reqwest::Url::parse(&format!("{app}/api/actions/queryPromptModels"))?;
+    let user_args = json!({"auth_info": {"org_name": client.org_name()}, "function_args": {}});
+    let provider_args = json!({
+        "auth_info": {"org_name": client.org_name()},
+        "function_args": {"org_name": client.org_name()},
+    });
+    let catalog_url = format!("{app}/api/models/model_list.json");
+    let version_url = client.url("/version");
     let (user, providers, catalog, version) = tokio::join!(
-        async {
-            action("getUserContext", json!({}))
-                .send()
-                .await?
-                .error_for_status()?
-                .json::<UserContext>()
-                .await
-        },
-        async {
-            action("queryPromptModels", json!({"org_name": client.org_name()}))
-                .send()
-                .await?
-                .error_for_status()?
-                .json::<Vec<Provider>>()
-                .await
-        },
-        async {
-            http.get(format!("{app}/api/models/model_list.json"))
-                .send()
-                .await?
-                .error_for_status()?
-                .json::<BTreeMap<String, ModelSpec>>()
-                .await
-        },
-        async {
-            http.get(client.url("/version"))
-                .send()
-                .await?
-                .error_for_status()?
-                .json::<Version>()
-                .await
-        },
+        routes.post::<UserContext>(user_url, &user_args),
+        routes.post::<Vec<Provider>>(provider_url, &provider_args),
+        routes.get_public::<BTreeMap<String, ModelSpec>>(&catalog_url),
+        routes.get_public::<Version>(&version_url),
     );
     let user = user.context("read the Loop organization model preferences")?;
     let org = user
@@ -162,8 +124,6 @@ pub(super) async fn discover(
             .ok()
             .and_then(|version| version.ff_version)
             .unwrap_or(0),
-        harness,
-        endpoint.as_deref(),
     ))
 }
 
@@ -172,17 +132,7 @@ fn select_models(
     providers: &[Provider],
     catalog: &BTreeMap<String, ModelSpec>,
     version: u32,
-    harness: Harness,
-    endpoint: Option<&str>,
 ) -> ModelDiscovery {
-    // The dashboard's automatic selection is for Codex. Pi model compatibility
-    // is separate, so retain an explicit selection for Pi.
-    if harness == Harness::Pi {
-        return ModelDiscovery {
-            choices: Vec::new(),
-            default: None,
-        };
-    }
     let built_in = org
         .can_use_built_in_models
         .unwrap_or(org.can_use_native_inference);
@@ -218,10 +168,7 @@ fn select_models(
     }
     let default = ordered
         .iter()
-        .find(|(choice, id)| {
-            if let Some(endpoint) = endpoint {
-                return choice.endpoint.as_deref() == Some(endpoint);
-            }
+        .find(|(_, id)| {
             match org
                 .loop_defaults
                 .as_ref()
@@ -334,7 +281,7 @@ mod tests {
             "braintrust/gpt-5.6-sol": {}
         }))
         .unwrap();
-        let discovery = select_models(&org, &providers, &catalog, 128, Harness::Default, None);
+        let discovery = select_models(&org, &providers, &catalog, 128);
         assert_eq!(
             discovery.default,
             Some(ModelChoice {
@@ -357,7 +304,7 @@ mod tests {
         let org: Organization =
             serde_json::from_value(json!({"can_use_built_in_models": true})).unwrap();
         let catalog = serde_json::from_value(json!({"braintrust/gpt-6.2-sol": {}})).unwrap();
-        let discovery = select_models(&org, &[], &catalog, 129, Harness::Default, None);
+        let discovery = select_models(&org, &[], &catalog, 129);
         assert_eq!(discovery.default.unwrap().model, "braintrust/gpt-6.2-sol");
     }
 }
