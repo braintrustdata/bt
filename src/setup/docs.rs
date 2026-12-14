@@ -579,14 +579,12 @@ fn append_core_reference_links(discovered: &mut Vec<(String, String, String)>) {
         .iter()
         .map(|(_, _, url)| canonical_docs_url(url))
         .collect::<BTreeSet<_>>();
-    for (title, workflow, url) in [(
-        SQL_REFERENCE_DOC_TITLE,
-        CORE_REFERENCE_WORKFLOW,
-        SQL_REFERENCE_DOC_URL,
-    )] {
-        if seen.insert(canonical_docs_url(url)) {
-            discovered.push((title.to_string(), workflow.to_string(), url.to_string()));
-        }
+    if seen.insert(canonical_docs_url(SQL_REFERENCE_DOC_URL)) {
+        discovered.push((
+            SQL_REFERENCE_DOC_TITLE.to_string(),
+            CORE_REFERENCE_WORKFLOW.to_string(),
+            SQL_REFERENCE_DOC_URL.to_string(),
+        ));
     }
 }
 
