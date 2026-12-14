@@ -1467,10 +1467,11 @@ async fn prepare_dev_request(
 
     // Go runners are built against the user's SDK version. Keep the legacy
     // transport for requests that fit, with room for the key and terminator.
-    // Linux bounds individual exec strings. macOS has a larger aggregate
-    // limit, so retain support there through the previous HTTP limit.
+    // Linux bounds individual exec strings. On macOS, budget against the
+    // 256 KiB aggregate limit on supported hosts, with room for argv and the
+    // rest of the environment.
     let legacy_limit = if cfg!(target_os = "macos") {
-        264 * 1024
+        224 * 1024
     } else if cfg!(windows) {
         32 * 1024 - 1
     } else {
@@ -4040,6 +4041,33 @@ mod tests {
     struct EvalArgsHarness {
         #[command(flatten)]
         eval: EvalArgs,
+    }
+
+    #[tokio::test]
+    async fn large_go_dev_request_uses_file() {
+        let input = "x".repeat(240 * 1024);
+        let request: EvalRequest = serde_json::from_value(json!({
+            "name": "test-eval",
+            "data": {"data": [{"input": input}]},
+        }))
+        .expect("valid eval request");
+        let mut env = Vec::new();
+
+        let path = prepare_dev_request(&request, EvalLanguage::Go, &mut env)
+            .await
+            .expect("prepare eval request")
+            .expect("large request should leave room for the rest of the environment");
+        assert_eq!(
+            env,
+            vec![(DEV_REQUEST_FILE_ENV, path.as_os_str().to_owned())]
+        );
+
+        let stored = fs::read(&path).expect("read eval request file");
+        let stored: EvalRequest = serde_json::from_slice(&stored).expect("valid eval request");
+        assert!(
+            stored.data == request.data,
+            "request data should round-trip"
+        );
     }
 
     fn env_test_lock() -> &'static Mutex<()> {
