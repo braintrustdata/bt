@@ -14,6 +14,7 @@ import sys
 import traceback
 import dataclasses
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 
 try:
@@ -90,6 +91,7 @@ class RunnerConfig:
     sample_seed: int | None
     dev_mode: str | None
     dev_request_json: str | None
+    dev_request_file: str | None
     params: dict[str, Any] | None
     matrix: list[MatrixAxis] | None
 
@@ -279,6 +281,7 @@ def read_runner_config() -> RunnerConfig:
         sample_seed=parse_int_env("BT_EVAL_SAMPLE_SEED"),
         dev_mode=parse_dev_mode(os.getenv("BT_EVAL_DEV_MODE")),
         dev_request_json=os.getenv("BT_EVAL_DEV_REQUEST_JSON"),
+        dev_request_file=os.getenv("BT_EVAL_DEV_REQUEST_FILE"),
         params=parse_params_json(os.getenv("BT_EVAL_PARAMS_JSON")),
         matrix=parse_matrix_json(os.getenv("BT_EVAL_MATRIX_JSON")),
     )
@@ -1156,7 +1159,12 @@ async def run_requested_eval(
     config: RunnerConfig,
 ) -> bool:
     try:
-        request = parse_eval_request(config.dev_request_json)
+        raw_request = (
+            Path(config.dev_request_file).read_text(encoding="utf-8")
+            if config.dev_request_file
+            else config.dev_request_json
+        )
+        request = parse_eval_request(raw_request)
     except Exception as exc:
         send_eval_error(sse, str(exc), traceback.format_exc(), 400)
         return False

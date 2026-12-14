@@ -270,12 +270,24 @@ fn curl_post(url: &str, headers: &[(&str, &str)], body: &str) -> String {
 
 fn curl_post_with_status(url: &str, headers: &[(&str, &str)], body: &str) -> (u16, String) {
     let mut cmd = Command::new("curl");
-    cmd.args(["-s", "--max-time", "60", "-X", "POST", "-d", body, url]);
+    cmd.args(["-s", "--max-time", "60", "--data-binary", "@-", url]);
     cmd.args(["--write-out", "\n%{http_code}"]);
     for (key, value) in headers {
         cmd.arg("-H").arg(format!("{key}: {value}"));
     }
-    let output = cmd.output().expect("run curl");
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start curl");
+    child
+        .stdin
+        .take()
+        .expect("curl stdin")
+        .write_all(body.as_bytes())
+        .expect("write request body");
+    let output = child.wait_with_output().expect("run curl");
     assert!(
         output.status.success(),
         "curl POST {url} failed: {}",
@@ -314,6 +326,7 @@ fn eval_dev_server_streams_python_events() {
 
     // 2. Start bt eval --dev on the streaming fixture.
     let dev_port = free_port();
+    let max_body_bytes = 512 * 1024;
     let mut child = common::TestChild(
         Command::new(&bt_path)
             .args([
@@ -321,6 +334,8 @@ fn eval_dev_server_streams_python_events() {
                 "--dev",
                 "--dev-port",
                 &dev_port.to_string(),
+                "--dev-max-body-bytes",
+                &max_body_bytes.to_string(),
                 "--no-send-logs",
                 "eval_streaming.py",
             ])
@@ -510,6 +525,26 @@ fn eval_dev_server_streams_python_events() {
     let error: serde_json::Value =
         serde_json::from_str(&invalid_trial_response).expect("parse trial count error");
     assert_eq!(error["error"], "trial_count must be a positive integer");
+
+    // Exercise the HTTP limit and runner transport through the same route.
+    let large_input = "x".repeat(150 * 1024);
+    let mut large_body = serde_json::json!({
+        "name": "cli-streaming",
+        "data": {"data": [{"input": large_input, "expected": large_input}]},
+        "stream": false
+    })
+    .to_string();
+    large_body.push_str(&" ".repeat(max_body_bytes - large_body.len()));
+    let (status, response) =
+        curl_post_with_status(&format!("{base_url}/eval"), &post_headers, &large_body);
+    assert_eq!(status, 200, "large eval response: {response}");
+    let summary: serde_json::Value = serde_json::from_str(&response).expect("parse eval summary");
+    assert_eq!(summary["scores"]["exact_match"]["score"], 1.0);
+
+    large_body.push(' ');
+    let (status, response) =
+        curl_post_with_status(&format!("{base_url}/eval"), &post_headers, &large_body);
+    assert_eq!(status, 413, "oversized eval response: {response}");
 
     // 7. Clean up.
     let _ = child.kill();

@@ -22,6 +22,7 @@ use futures_util::stream;
 use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
@@ -36,6 +37,10 @@ use crate::ui::{
     summary_metric_unit, SummaryExperimentColumn, SummaryMetricCell, SummaryMetricKind,
     SummaryMetricRow, SummaryTableOptions,
 };
+
+const DEFAULT_DEV_MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+const DEV_REQUEST_FILE_ENV: &str = "BT_EVAL_DEV_REQUEST_FILE";
+const LEGACY_DEV_REQUEST_JSON_ENV: &str = "BT_EVAL_DEV_REQUEST_JSON";
 
 const MAX_NAME_LENGTH: usize = 40;
 const WATCH_POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -181,6 +186,7 @@ struct DevServerState {
     options: EvalRunOptions,
     host: String,
     port: u16,
+    max_body_bytes: usize,
     allowed_org_name: Option<String>,
     allowed_origins: Vec<String>,
     app_url: String,
@@ -446,6 +452,16 @@ pub struct EvalArgs {
     #[arg(long, env = "BRAINTRUST_EVAL_DEV_PORT", default_value_t = 8300)]
     pub dev_port: u16,
 
+    /// Maximum POST /eval request body size in bytes.
+    #[arg(
+        long,
+        env = "BRAINTRUST_EVAL_DEV_MAX_BODY_BYTES",
+        default_value_t = DEFAULT_DEV_MAX_BODY_BYTES,
+        value_parser = parse_positive_usize,
+        value_name = "BYTES"
+    )]
+    pub dev_max_body_bytes: usize,
+
     /// Restrict eval dev server access to a specific org name.
     #[arg(long, env = "BRAINTRUST_EVAL_DEV_ORG_NAME")]
     pub dev_org_name: Option<String>,
@@ -556,6 +572,7 @@ pub async fn run(base: BaseArgs, args: EvalArgs) -> Result<()> {
             options,
             host: args.dev_host.clone(),
             port: args.dev_port,
+            max_body_bytes: args.dev_max_body_bytes,
             allowed_org_name: args.dev_org_name.clone(),
             allowed_origins: collect_allowed_dev_origins(&args.dev_allowed_origin, &app_url),
             app_url,
@@ -794,7 +811,7 @@ async fn run_eval_attempt(
     plan: &EvalPlan<'_>,
     no_send_logs: bool,
     options: &EvalRunOptions,
-    extra_env: &[(String, String)],
+    extra_env: &[(&str, OsString)],
     js_mode: JsMode,
     console_policy: ConsolePolicy,
 ) -> Result<EvalAttemptOutput> {
@@ -841,7 +858,7 @@ async fn spawn_eval_runner(
     files: &[String],
     no_send_logs: bool,
     options: &EvalRunOptions,
-    extra_env: &[(String, String)],
+    extra_env: &[(&str, OsString)],
     js_mode: JsMode,
 ) -> Result<EvalSpawned> {
     if language != EvalLanguage::Python && options.num_workers.is_some() {
@@ -906,6 +923,8 @@ async fn spawn_eval_runner(
     }
 
     cmd.envs(resolved_runner_env(base).await?);
+    cmd.env_remove(DEV_REQUEST_FILE_ENV);
+    cmd.env_remove(LEGACY_DEV_REQUEST_JSON_ENV);
     for (key, value) in extra_env {
         cmd.env(key, value);
     }
@@ -1422,30 +1441,76 @@ fn log_dev_api_url(request_id: &str, state: &DevServerState, auth: &DevAuthConte
 fn make_dev_mode_env(
     auth: &DevAuthContext,
     state: &DevServerState,
-    request: Option<&EvalRequest>,
     dev_mode: &str,
-) -> Result<Vec<(String, String)>> {
+) -> Vec<(&'static str, OsString)> {
     let mut env = vec![
-        ("BRAINTRUST_API_KEY".to_string(), auth.token.clone()),
-        ("BRAINTRUST_ORG_NAME".to_string(), auth.org_name.clone()),
-        ("BRAINTRUST_APP_URL".to_string(), state.app_url.clone()),
-        ("BT_EVAL_DEV_MODE".to_string(), dev_mode.to_string()),
+        ("BRAINTRUST_API_KEY", auth.token.as_str().into()),
+        ("BRAINTRUST_ORG_NAME", auth.org_name.as_str().into()),
+        ("BRAINTRUST_APP_URL", state.app_url.as_str().into()),
+        ("BT_EVAL_DEV_MODE", dev_mode.into()),
     ];
     if let Some(app_public_url) = &state.base.app_public_url {
-        env.push((
-            "BRAINTRUST_APP_PUBLIC_URL".to_string(),
-            app_public_url.clone(),
-        ));
+        env.push(("BRAINTRUST_APP_PUBLIC_URL", app_public_url.as_str().into()));
     }
     if let Some((api_url, _source)) = effective_dev_api_url(state, auth) {
-        env.push(("BRAINTRUST_API_URL".to_string(), api_url.to_string()));
+        env.push(("BRAINTRUST_API_URL", api_url.into()));
     }
-    if let Some(request) = request {
-        let serialized =
-            serde_json::to_string(request).context("failed to serialize eval request payload")?;
-        env.push(("BT_EVAL_DEV_REQUEST_JSON".to_string(), serialized));
+    env
+}
+
+async fn prepare_dev_request(
+    request: &EvalRequest,
+    language: EvalLanguage,
+    env: &mut Vec<(&'static str, OsString)>,
+) -> Result<Option<tempfile::TempPath>> {
+    let json = serde_json::to_string(request).context("failed to serialize eval request")?;
+
+    // Go runners are built against the user's SDK version. Keep the legacy
+    // transport for requests that fit, with room for the key and terminator.
+    // Linux bounds individual exec strings. macOS has a larger aggregate
+    // limit, so retain support there through the previous HTTP limit.
+    let legacy_limit = if cfg!(target_os = "macos") {
+        264 * 1024
+    } else if cfg!(windows) {
+        32 * 1024 - 1
+    } else {
+        128 * 1024
+    };
+    if language == EvalLanguage::Go
+        && json.len() + LEGACY_DEV_REQUEST_JSON_ENV.len() + 2 <= legacy_limit
+    {
+        env.push((LEGACY_DEV_REQUEST_JSON_ENV, json.into()));
+        return Ok(None);
     }
-    Ok(env)
+
+    let (file, path) = tempfile::Builder::new()
+        .prefix("bt-eval-request-")
+        .tempfile()
+        .context("failed to create eval request file")?
+        .into_parts();
+    let mut file = tokio::fs::File::from_std(file);
+    file.write_all(json.as_bytes())
+        .await
+        .context("failed to write eval request file")?;
+    file.flush()
+        .await
+        .context("failed to flush eval request file")?;
+    env.push((DEV_REQUEST_FILE_ENV, path.as_os_str().to_owned()));
+    Ok(Some(path))
+}
+
+fn update_legacy_go_request_error(event: EvalEvent, uses_request_file: bool) -> EvalEvent {
+    if uses_request_file
+        && matches!(&event, EvalEvent::Error { message, .. }
+            if message == "BT_EVAL_DEV_REQUEST_JSON is not set")
+    {
+        return EvalEvent::Error {
+            message: "This Go runner needs a newer Braintrust Go SDK to accept large eval requests. Update the SDK and rebuild the runner.".to_string(),
+            stack: None,
+            status: Some(422),
+        };
+    }
+    event
 }
 
 fn serialize_sse_event(event: &str, data: &str) -> String {
@@ -1631,15 +1696,7 @@ async fn dev_server_list(state: web::Data<DevServerState>, req: HttpRequest) -> 
         Err(response) => return response,
     };
     log_dev_api_url(&request_id, &state, &auth);
-    let extra_env = match make_dev_mode_env(&auth, &state, None, "list") {
-        Ok(extra_env) => extra_env,
-        Err(err) => {
-            return json_error_response(
-                actix_web::http::StatusCode::INTERNAL_SERVER_ERROR,
-                &format!("{err:#}"),
-            );
-        }
-    };
+    let extra_env = make_dev_mode_env(&auth, &state, "list");
 
     let language = match detect_eval_language(&state.files, state.language_override) {
         Ok(language) => language,
@@ -1785,16 +1842,6 @@ async fn dev_server_eval(
         return response;
     }
     let stream_requested = eval_request.stream.unwrap_or(false);
-    let extra_env = match make_dev_mode_env(&auth, &state, Some(&eval_request), "eval") {
-        Ok(extra_env) => extra_env,
-        Err(err) => {
-            return json_error_response(
-                actix_web::http::StatusCode::INTERNAL_SERVER_ERROR,
-                &format!("{err:#}"),
-            );
-        }
-    };
-
     let language = match detect_eval_language(&state.files, state.language_override) {
         Ok(language) => language,
         Err(err) => {
@@ -1804,6 +1851,17 @@ async fn dev_server_eval(
             );
         }
     };
+    let mut extra_env = make_dev_mode_env(&auth, &state, "eval");
+    let request_file = match prepare_dev_request(&eval_request, language, &mut extra_env).await {
+        Ok(file) => file,
+        Err(err) => {
+            return json_error_response(
+                actix_web::http::StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("{err:#}"),
+            );
+        }
+    };
+    let go_request_file = language == EvalLanguage::Go && request_file.is_some();
     let spawned = match spawn_eval_runner(
         &state.base,
         language,
@@ -1828,9 +1886,11 @@ async fn dev_server_eval(
     if stream_requested {
         let (tx, rx) = mpsc::unbounded_channel::<String>();
         tokio::spawn(async move {
+            let _request_file = request_file;
             let mut saw_error = false;
             let mut stderr_lines: Vec<String> = Vec::new();
             let output = drive_eval_runner(spawned.process, ConsolePolicy::Forward, |event| {
+                let event = update_legacy_go_request_error(event, go_request_file);
                 if let EvalEvent::Error {
                     ref message,
                     ref stack,
@@ -1898,36 +1958,33 @@ async fn dev_server_eval(
 
     let mut summary: Option<ExperimentSummary> = None;
     let mut errors: Vec<(String, Option<u16>)> = Vec::new();
-    let output =
-        match drive_eval_runner(
-            spawned.process,
-            ConsolePolicy::Forward,
-            |event| match event {
-                EvalEvent::Summary(current) => summary = Some(current),
-                EvalEvent::Console { stream, message } => {
-                    log_dev_runner_console(&request_id, &stream, &message);
-                }
-                EvalEvent::Error {
-                    message,
-                    stack,
-                    status,
-                } => {
-                    log_dev_runner_error(&request_id, &message, stack.as_deref());
-                    errors.push((message, status));
-                }
-                _ => {}
-            },
-        )
-        .await
-        {
-            Ok(output) => output,
-            Err(err) => {
-                return json_error_response(
-                    actix_web::http::StatusCode::INTERNAL_SERVER_ERROR,
-                    &format!("{err:#}"),
-                );
+    let output = match drive_eval_runner(spawned.process, ConsolePolicy::Forward, |event| {
+        match update_legacy_go_request_error(event, go_request_file) {
+            EvalEvent::Summary(current) => summary = Some(current),
+            EvalEvent::Console { stream, message } => {
+                log_dev_runner_console(&request_id, &stream, &message);
             }
-        };
+            EvalEvent::Error {
+                message,
+                stack,
+                status,
+            } => {
+                log_dev_runner_error(&request_id, &message, stack.as_deref());
+                errors.push((message, status));
+            }
+            _ => {}
+        }
+    })
+    .await
+    {
+        Ok(output) => output,
+        Err(err) => {
+            return json_error_response(
+                actix_web::http::StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("{err:#}"),
+            );
+        }
+    };
 
     if let Some((message, status)) = errors.first() {
         let status = status
@@ -2035,7 +2092,12 @@ async fn run_dev_server(state: DevServerState) -> Result<()> {
                 "/list",
                 web::route().guard(guard::Options()).to(dev_server_options),
             )
-            .route("/eval", web::post().to(dev_server_eval))
+            .service(
+                web::resource("/eval")
+                    .guard(guard::Post())
+                    .app_data(web::PayloadConfig::new(state.max_body_bytes))
+                    .to(dev_server_eval),
+            )
             .route(
                 "/eval",
                 web::route().guard(guard::Options()).to(dev_server_options),

@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -130,6 +131,7 @@ type RunnerConfig = {
   sampleSeed: number | null;
   devMode: "list" | "eval" | null;
   devRequestJson: string | null;
+  devRequestFile: string | null;
   params: Record<string, unknown> | null;
   matrix: MatrixAxis[] | null;
 };
@@ -431,6 +433,7 @@ function readRunnerConfig(): RunnerConfig {
     sampleSeed: parseIntegerEnv("BT_EVAL_SAMPLE_SEED"),
     devMode: parseDevMode(process.env.BT_EVAL_DEV_MODE),
     devRequestJson: process.env.BT_EVAL_DEV_REQUEST_JSON ?? null,
+    devRequestFile: process.env.BT_EVAL_DEV_REQUEST_FILE ?? null,
     params: parseParamsJson(process.env.BT_EVAL_PARAMS_JSON),
     matrix: parseMatrixJson(process.env.BT_EVAL_MATRIX_JSON),
   };
@@ -2024,7 +2027,10 @@ function sendEvalError(sse: SseWriter | null, err: unknown, status?: number) {
 async function runRequestedEval(config: RunnerConfig, runner: EvalRunner) {
   let request: EvalRequest;
   try {
-    request = parseEvalRequest(config.devRequestJson);
+    const json = config.devRequestFile
+      ? await readFile(config.devRequestFile, "utf8")
+      : config.devRequestJson;
+    request = parseEvalRequest(json);
   } catch (err) {
     sendEvalError(runner.sse, err, 400);
     return;
