@@ -189,8 +189,10 @@ pub fn is_go_eval_runner_binary(path: &Path) -> bool {
 
         has_build_info = has_build_info
             || chunk
-                .chunks_exact(GO_BUILDINFO_ALIGN)
-                .any(is_go_buildinfo_header);
+                .as_chunks::<GO_BUILDINFO_ALIGN>()
+                .0
+                .iter()
+                .any(|header| is_go_buildinfo_header(header));
         if !links_runner {
             let keep = runner_import.len() - 1;
             tail.extend_from_slice(&chunk[..chunk.len().min(keep)]);
