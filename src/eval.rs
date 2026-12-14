@@ -135,6 +135,8 @@ struct EvalRequest {
     #[serde(default)]
     project_id: Option<String>,
     #[serde(default)]
+    trial_count: Option<u32>,
+    #[serde(default)]
     parent: Option<Value>,
     #[serde(default)]
     stream: Option<bool>,
@@ -4018,6 +4020,16 @@ mod tests {
 
     fn success_status() -> ExitStatus {
         exit_status(0)
+    }
+
+    #[test]
+    fn eval_request_keeps_trial_count_for_the_runner() {
+        let request: EvalRequest =
+            serde_json::from_str(r#"{"name":"test-eval","data":{"data":[]},"trial_count":3}"#)
+                .expect("eval request should parse");
+
+        let forwarded = serde_json::to_value(&request).expect("eval request should serialize");
+        assert_eq!(forwarded["trial_count"], json!(3));
     }
 
     #[test]

@@ -110,6 +110,7 @@ type EvalRequest = {
   parent?: unknown;
   experiment_name?: string;
   project_id?: string;
+  trial_count?: number | null;
   data:
     | { data: unknown[] }
     | { project_name: string; dataset_name: string; _internal_btql?: unknown }
@@ -2069,6 +2070,7 @@ async function runRequestedEval(config: RunnerConfig, runner: EvalRunner) {
         ? { experimentName: request.experiment_name }
         : {}),
       ...(request.project_id ? { projectId: request.project_id } : {}),
+      ...(request.trial_count ? { trialCount: request.trial_count } : {}),
       ...(state !== undefined && state !== null ? { state } : {}),
     };
 
