@@ -36,10 +36,7 @@ Examples:
   bt sql --non-interactive \"SELECT count(*) FROM project_logs('project-name') WHERE created > now() - interval 1 day\"
 
 Score queries:
-  Use shape => 'summary' for trace rollups: numeric scores are averaged and named scorer spans can contribute null results.
-  Summary does not preserve every null key from a scorer returning multiple scores.
-  For exact maps, scope spans by id; if null keys are missing, also select output.
-  Summary key counts do not establish billed usage; recorded null keys count too.
+  Use shape => 'summary' for trace-level scorer results.
   See https://docs.braintrust.dev/reference/sql/query-structure
 ")]
 pub struct SqlArgs {

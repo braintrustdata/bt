@@ -5032,7 +5032,13 @@ fn docs_cache_has_required_files(output_dir: &Path, workflows: &[WorkflowArg]) -
             return false;
         }
     }
-    output_dir.join("reference").join("sql.md").exists()
+    [
+        "reference/sql.md",
+        "reference/sql/query-structure.md",
+        "reference/sql/best-practices.md",
+    ]
+    .iter()
+    .all(|path| output_dir.join(path).exists())
 }
 
 fn global_bt_config_dir(home: &Path) -> PathBuf {
@@ -7673,9 +7679,31 @@ mod tests {
         fs::write(root.join("evaluate").join("_index.md"), "# evaluate\n").expect("write index");
         fs::write(root.join("reference").join("sql.md"), "# sql\n").expect("write sql");
 
+        assert!(!docs_cache_has_required_files(
+            &root,
+            &[WorkflowArg::Evaluate]
+        ));
+        fs::create_dir_all(root.join("reference/sql")).expect("create sql dir");
+        for page in ["query-structure.md", "best-practices.md"] {
+            let path = root.join("reference/sql").join(page);
+            fs::write(&path, "# SQL\n").expect("write reference page");
+            if page == "query-structure.md" {
+                assert!(!docs_cache_has_required_files(
+                    &root,
+                    &[WorkflowArg::Evaluate]
+                ));
+            }
+        }
         assert!(docs_cache_has_required_files(
             &root,
             &[WorkflowArg::Evaluate]
         ));
+        fs::remove_file(root.join("reference/sql/query-structure.md"))
+            .expect("remove reference page");
+        assert!(!docs_cache_has_required_files(
+            &root,
+            &[WorkflowArg::Evaluate]
+        ));
+        fs::remove_dir_all(root).expect("remove cache");
     }
 }
