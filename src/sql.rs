@@ -373,7 +373,11 @@ fn run_interactive_blocking(
         });
         match result {
             Ok(response) => print_response(&response, base.json)?,
-            Err(err) => eprintln!("{} {err}", style("error").red().bold()),
+            Err(err) => eprintln!(
+                "{} {}",
+                style("error").red().bold(),
+                escape_terminal_controls(&err.to_string(), true)
+            ),
         }
 
         editor.add_history(query);
@@ -386,7 +390,10 @@ fn format_response(response: &SqlResponse, json_output: bool) -> Result<String> 
     } else if let Some(table) = render_table(response) {
         Ok(table)
     } else {
-        Ok(serde_json::to_string_pretty(response)?)
+        Ok(escape_terminal_controls(
+            &serde_json::to_string_pretty(response)?,
+            true,
+        ))
     }
 }
 
@@ -566,7 +573,9 @@ fn print_response(response: &SqlResponse, json_output: bool) -> Result<()> {
         for warning in &response.warnings {
             eprintln!(
                 "warning[{}:{}]: {}",
-                warning.stage, warning.code, warning.message
+                escape_terminal_controls(&warning.stage, false),
+                escape_terminal_controls(&warning.code, false),
+                escape_terminal_controls(&warning.message, false),
             );
         }
     }
@@ -643,6 +652,10 @@ fn render_table(response: &SqlResponse) -> Option<String> {
         })
         .collect();
 
+    let headers = headers
+        .iter()
+        .map(|header| escape_terminal_controls(header, false))
+        .collect::<Vec<_>>();
     Some(build_table(&headers, &rows))
 }
 
@@ -656,14 +669,23 @@ fn extract_headers(schema: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn escape_terminal_controls(value: &str, preserve_newlines: bool) -> String {
+    let mut safe = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if ch.is_control() && !(preserve_newlines && ch == '\n') {
+            safe.extend(ch.escape_default());
+        } else {
+            safe.push(ch);
+        }
+    }
+    safe
+}
+
 fn format_cell(value: Option<&Value>) -> String {
     match value {
         None => String::new(),
-        Some(v) => match v {
-            Value::String(s) => s.clone(),
-            Value::Array(_) | Value::Object(_) => serde_json::to_string(v).unwrap_or_default(),
-            other => other.to_string(),
-        },
+        Some(Value::String(value)) => escape_terminal_controls(value, false),
+        Some(value) => escape_terminal_controls(&value.to_string(), false),
     }
 }
 
@@ -737,6 +759,19 @@ fn pad_cell(cell: &str, width: usize) -> String {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn table_escapes_controls_in_headers_and_values() {
+        let response = serde_json::from_value(serde_json::json!({
+            "data": [{"heading\u{1b}": "a\r\nb\t\u{7}\u{9b}猫"}],
+            "schema": null,
+        }))
+        .unwrap();
+        let rendered = render_table(&response).unwrap();
+        assert!(rendered.contains(r"heading\u{1b}"));
+        assert!(rendered.contains(r"a\r\nb\t\u{7}\u{9b}猫"));
+        assert!(rendered.chars().all(|ch| !ch.is_control() || ch == '\n'));
+    }
 
     #[derive(Debug, Parser)]
     struct SqlArgsHarness {

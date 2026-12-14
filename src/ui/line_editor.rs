@@ -8,9 +8,9 @@ use crossterm::{
         KeyModifiers,
     },
     queue,
-    terminal::{disable_raw_mode, enable_raw_mode, Clear, ClearType},
+    terminal::{disable_raw_mode, enable_raw_mode, size, Clear, ClearType},
 };
-use unicode_width::UnicodeWidthStr;
+use unicode_width::UnicodeWidthChar;
 
 struct LineEditor {
     input: String,
@@ -33,10 +33,6 @@ impl LineEditor {
 
     fn input(&self) -> &str {
         &self.input
-    }
-
-    fn cursor_prefix(&self) -> &str {
-        &self.input[..self.cursor]
     }
 
     fn clear_input(&mut self) {
@@ -197,8 +193,13 @@ impl LinePrompt {
         render_prompt_line(prompt, prompt_width, &self.editor)?;
 
         loop {
-            let TerminalEvent::Key(key) = read_terminal_event()? else {
-                continue;
+            let key = match read_terminal_event()? {
+                TerminalEvent::Key(key) => key,
+                TerminalEvent::Resize(_, _) => {
+                    render_prompt_line(prompt, prompt_width, &self.editor)?;
+                    continue;
+                }
+                _ => continue,
             };
             if key.kind != KeyEventKind::Press {
                 continue;
@@ -218,9 +219,9 @@ impl LinePrompt {
                 KeyCode::Char('j') | KeyCode::Char('m')
                     if key.modifiers.contains(KeyModifiers::CONTROL) =>
                 {
-                    return finish_with_input(&mut self.editor);
+                    return finish_with_input(prompt, &mut self.editor);
                 }
-                KeyCode::Enter => return finish_with_input(&mut self.editor),
+                KeyCode::Enter => return finish_with_input(prompt, &mut self.editor),
                 _ => {
                     self.editor.handle_key(key);
                 }
@@ -245,23 +246,56 @@ impl Drop for RawModeGuard {
     }
 }
 
+fn visible_input(input: &str, cursor: usize, width: usize) -> (&str, usize) {
+    let (left, right) = input.split_at(cursor);
+    let mut remaining = width;
+    let mut start = cursor;
+    for (index, ch) in left.char_indices().rev() {
+        let Some(next) = remaining.checked_sub(ch.width().unwrap_or_default()) else {
+            break;
+        };
+        remaining = next;
+        start = index;
+    }
+    let cursor_column = width - remaining;
+    let mut end = cursor;
+    for ch in right.chars() {
+        let Some(next) = remaining.checked_sub(ch.width().unwrap_or_default()) else {
+            break;
+        };
+        remaining = next;
+        end += ch.len_utf8();
+    }
+    (&input[start..end], cursor_column)
+}
+
 fn render_prompt_line(prompt: &str, prompt_width: usize, editor: &LineEditor) -> Result<()> {
-    let cursor_col = prompt_width + UnicodeWidthStr::width(editor.cursor_prefix());
+    let (columns, _) = size()?;
+    let columns = usize::from(columns);
+    let (prompt, prompt_width) = if prompt_width < columns {
+        (prompt, prompt_width)
+    } else {
+        ("", 0)
+    };
+    // Leave a column for the cursor and keep the editing viewport on one row.
+    let input_width = columns.saturating_sub(prompt_width + 1);
+    let (input, cursor) = visible_input(editor.input(), editor.cursor, input_width);
     let mut stdout = io::stdout();
     queue!(stdout, MoveToColumn(0), Clear(ClearType::CurrentLine))?;
-    write!(stdout, "{}{}", prompt, editor.input())?;
-    queue!(
-        stdout,
-        MoveToColumn(cursor_col.min(u16::MAX as usize) as u16)
-    )?;
+    write!(stdout, "{prompt}{input}")?;
+    queue!(stdout, MoveToColumn((prompt_width + cursor) as u16))?;
     stdout.flush()?;
     Ok(())
 }
 
-fn finish_with_input(editor: &mut LineEditor) -> Result<Option<String>> {
+fn finish_with_input(prompt: &str, editor: &mut LineEditor) -> Result<Option<String>> {
     let input = editor.input().to_string();
     editor.clear_input();
-    finish_prompt_line()?;
+    let mut stdout = io::stdout();
+    // Once submitted, print the complete query to scrollback before its results.
+    queue!(stdout, MoveToColumn(0), Clear(ClearType::CurrentLine))?;
+    write!(stdout, "{prompt}{input}\r\n")?;
+    stdout.flush()?;
     Ok(Some(input))
 }
 
@@ -309,6 +343,15 @@ mod tests {
 
         editor.history_next();
         assert_eq!(editor.input(), "draft");
+    }
+
+    #[test]
+    fn input_view_stays_on_one_row_and_tracks_the_cursor() {
+        let input = "abc猫def";
+        assert_eq!(visible_input(input, input.len(), 4), ("def", 3));
+        assert_eq!(visible_input(input, "abc猫".len(), 4), ("bc猫", 4));
+        assert_eq!(visible_input(input, 0, 4), ("abc", 0));
+        assert_eq!(visible_input(input, input.len(), 0), ("", 0));
     }
 
     #[test]
