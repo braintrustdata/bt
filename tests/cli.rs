@@ -1120,7 +1120,7 @@ fn trace_help_exposes_user_commands_and_hides_internal_commands() {
         .assert()
         .success()
         .stdout(predicate::str::contains("<SOURCE>"))
-        .stdout(predicate::str::contains("[SESSION_ID]..."))
+        .stdout(predicate::str::contains("[SESSION_ID_OR_PATH]..."))
         .stdout(predicate::str::contains("--all"))
         .stdout(predicate::str::contains("codex"))
         .stdout(predicate::str::contains("claude"));
