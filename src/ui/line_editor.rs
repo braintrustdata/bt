@@ -2,7 +2,7 @@ use std::io::{self, IsTerminal, Write};
 
 use anyhow::{Context, Result};
 use crossterm::{
-    cursor::MoveToColumn,
+    cursor::{MoveToColumn, MoveUp},
     event::{
         read as read_terminal_event, Event as TerminalEvent, KeyCode, KeyEvent, KeyEventKind,
         KeyModifiers,
@@ -190,13 +190,14 @@ impl LinePrompt {
         }
 
         let _raw_mode = RawModeGuard::enable()?;
-        render_prompt_line(prompt, prompt_width, &self.editor)?;
+        let mut display = PromptDisplay::new(prompt, prompt_width);
+        display.redraw(&self.editor)?;
 
         loop {
             let key = match read_terminal_event()? {
                 TerminalEvent::Key(key) => key,
                 TerminalEvent::Resize(_, _) => {
-                    render_prompt_line(prompt, prompt_width, &self.editor)?;
+                    display.redraw(&self.editor)?;
                     continue;
                 }
                 _ => continue,
@@ -206,27 +207,27 @@ impl LinePrompt {
             }
             match key.code {
                 KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    finish_prompt_line()?;
+                    display.finish(None)?;
                     return Ok(None);
                 }
                 KeyCode::Char('d')
                     if key.modifiers.contains(KeyModifiers::CONTROL)
                         && self.editor.input().is_empty() =>
                 {
-                    finish_prompt_line()?;
+                    display.finish(None)?;
                     return Ok(None);
                 }
                 KeyCode::Char('j') | KeyCode::Char('m')
                     if key.modifiers.contains(KeyModifiers::CONTROL) =>
                 {
-                    return finish_with_input(prompt, &mut self.editor);
+                    return display.submit(&mut self.editor);
                 }
-                KeyCode::Enter => return finish_with_input(prompt, &mut self.editor),
+                KeyCode::Enter => return display.submit(&mut self.editor),
                 _ => {
                     self.editor.handle_key(key);
                 }
             }
-            render_prompt_line(prompt, prompt_width, &self.editor)?;
+            display.redraw(&self.editor)?;
         }
     }
 }
@@ -246,64 +247,155 @@ impl Drop for RawModeGuard {
     }
 }
 
-fn visible_input(input: &str, cursor: usize, width: usize) -> (&str, usize) {
-    let (left, right) = input.split_at(cursor);
-    let mut remaining = width;
-    let mut start = cursor;
-    for (index, ch) in left.char_indices().rev() {
-        let Some(next) = remaining.checked_sub(ch.width().unwrap_or_default()) else {
-            break;
-        };
-        remaining = next;
-        start = index;
+fn wrap_input(mut input: &str, first_width: usize, width: usize) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let mut limit = first_width;
+    loop {
+        let mut columns = 0;
+        let mut word_break = None;
+        let mut end = input.len();
+        for (index, ch) in input.char_indices() {
+            columns += ch.width().unwrap_or_default();
+            if columns > limit {
+                end = match word_break {
+                    Some(word_break) => word_break,
+                    None if limit < width => 0,
+                    None => index,
+                };
+                break;
+            }
+            if ch.is_whitespace() {
+                word_break = Some(index + ch.len_utf8());
+            }
+        }
+        let (line, rest) = input.split_at(end);
+        lines.push(line);
+        if rest.is_empty() {
+            return lines;
+        }
+        input = rest;
+        limit = width;
     }
-    let cursor_column = width - remaining;
-    let mut end = cursor;
-    for ch in right.chars() {
-        let Some(next) = remaining.checked_sub(ch.width().unwrap_or_default()) else {
-            break;
-        };
-        remaining = next;
-        end += ch.len_utf8();
+}
+
+fn display_width(input: &str) -> usize {
+    input.chars().filter_map(UnicodeWidthChar::width).sum()
+}
+
+fn cursor_position(lines: &[&str], cursor: usize) -> (usize, usize) {
+    let mut offset = 0;
+    for (row, line) in lines.iter().enumerate() {
+        let end = offset + line.len();
+        if cursor < end || row + 1 == lines.len() {
+            return (row, display_width(&line[..cursor - offset]));
+        }
+        offset = end;
     }
-    (&input[start..end], cursor_column)
+    (0, 0)
 }
 
-fn render_prompt_line(prompt: &str, prompt_width: usize, editor: &LineEditor) -> Result<()> {
-    let (columns, _) = size()?;
-    let columns = usize::from(columns);
-    let (prompt, prompt_width) = if prompt_width < columns {
-        (prompt, prompt_width)
-    } else {
-        ("", 0)
-    };
-    // Leave a column for the cursor and keep the editing viewport on one row.
-    let input_width = columns.saturating_sub(prompt_width + 1);
-    let (input, cursor) = visible_input(editor.input(), editor.cursor, input_width);
-    let mut stdout = io::stdout();
-    queue!(stdout, MoveToColumn(0), Clear(ClearType::CurrentLine))?;
-    write!(stdout, "{prompt}{input}")?;
-    queue!(stdout, MoveToColumn((prompt_width + cursor) as u16))?;
-    stdout.flush()?;
-    Ok(())
+struct PromptDisplay<'a> {
+    prompt: &'a str,
+    prompt_width: usize,
+    rows_before_cursor: Vec<usize>,
+    cursor_column: usize,
 }
 
-fn finish_with_input(prompt: &str, editor: &mut LineEditor) -> Result<Option<String>> {
-    let input = editor.input().to_string();
-    editor.clear_input();
-    let mut stdout = io::stdout();
-    // Once submitted, print the complete query to scrollback before its results.
-    queue!(stdout, MoveToColumn(0), Clear(ClearType::CurrentLine))?;
-    write!(stdout, "{prompt}{input}\r\n")?;
-    stdout.flush()?;
-    Ok(Some(input))
-}
+impl<'a> PromptDisplay<'a> {
+    fn new(prompt: &'a str, prompt_width: usize) -> Self {
+        Self {
+            prompt,
+            prompt_width,
+            rows_before_cursor: Vec::new(),
+            cursor_column: 0,
+        }
+    }
 
-fn finish_prompt_line() -> Result<()> {
-    let mut stdout = io::stdout();
-    write!(stdout, "\r\n")?;
-    stdout.flush()?;
-    Ok(())
+    fn clear(&self, stdout: &mut impl Write, columns: usize, height: usize) -> io::Result<()> {
+        // Explicit line breaks keep the draft separate from earlier output. If
+        // the terminal narrows, earlier draft rows may occupy additional rows.
+        let rows = self
+            .rows_before_cursor
+            .iter()
+            .map(|&width| width.div_ceil(columns).max(1))
+            .sum::<usize>()
+            + self.cursor_column / columns;
+        let rows = rows.min(height - 1);
+        if rows > 0 {
+            queue!(stdout, MoveUp(rows as u16))?;
+        }
+        queue!(stdout, MoveToColumn(0), Clear(ClearType::FromCursorDown))
+    }
+
+    fn redraw(&mut self, editor: &LineEditor) -> Result<()> {
+        let (columns, height) = size()?;
+        let columns = usize::from(columns).max(1);
+        let height = usize::from(height).max(1);
+        // Leave a column for the cursor so terminal autowrap cannot move it.
+        let width = columns - 1;
+        let (prompt, prompt_width) = if self.prompt_width < width {
+            (self.prompt, self.prompt_width)
+        } else {
+            ("", 0)
+        };
+        let (lines, (cursor_row, cursor_column)) = if width >= 2 {
+            let lines = wrap_input(editor.input(), width - prompt_width, width);
+            let cursor = cursor_position(&lines, editor.cursor);
+            (lines, cursor)
+        } else {
+            (vec![""], (0, 0))
+        };
+        let first = cursor_row.saturating_sub(height - 1);
+        let last = (first + height).min(lines.len());
+        let mut stdout = io::stdout().lock();
+        self.clear(&mut stdout, columns, height)?;
+        self.rows_before_cursor.clear();
+        for (row, line) in lines.iter().enumerate().take(last).skip(first) {
+            if row != first {
+                stdout.write_all(b"\r\n")?;
+            }
+            if row == 0 {
+                write!(stdout, "{prompt}")?;
+            }
+            write!(stdout, "{line}")?;
+            if row < cursor_row {
+                self.rows_before_cursor
+                    .push(display_width(line) + if row == 0 { prompt_width } else { 0 });
+            }
+        }
+        let rows_below_cursor = last - cursor_row - 1;
+        if rows_below_cursor > 0 {
+            queue!(stdout, MoveUp(rows_below_cursor as u16))?;
+        }
+        self.cursor_column = cursor_column + if cursor_row == 0 { prompt_width } else { 0 };
+        queue!(stdout, MoveToColumn(self.cursor_column as u16))?;
+        stdout.flush()?;
+        Ok(())
+    }
+
+    fn submit(&self, editor: &mut LineEditor) -> Result<Option<String>> {
+        let input = editor.input().to_string();
+        editor.clear_input();
+        self.finish(Some(&input))?;
+        Ok(Some(input))
+    }
+
+    fn finish(&self, input: Option<&str>) -> Result<()> {
+        let (columns, height) = size()?;
+        let mut stdout = io::stdout().lock();
+        self.clear(
+            &mut stdout,
+            usize::from(columns).max(1),
+            usize::from(height).max(1),
+        )?;
+        // Print the exact query once into scrollback, before its results.
+        if let Some(input) = input {
+            write!(stdout, "{}{input}", self.prompt)?;
+        }
+        stdout.write_all(b"\r\n")?;
+        stdout.flush()?;
+        Ok(())
+    }
 }
 
 fn prev_char_boundary(s: &str, idx: usize) -> usize {
@@ -346,12 +438,22 @@ mod tests {
     }
 
     #[test]
-    fn input_view_stays_on_one_row_and_tracks_the_cursor() {
-        let input = "abc猫def";
-        assert_eq!(visible_input(input, input.len(), 4), ("def", 3));
-        assert_eq!(visible_input(input, "abc猫".len(), 4), ("bc猫", 4));
-        assert_eq!(visible_input(input, 0, 4), ("abc", 0));
-        assert_eq!(visible_input(input, input.len(), 0), ("", 0));
+    fn editing_wraps_whole_words_without_changing_the_query() {
+        let input = "foo bar 猫 logs";
+        let lines = wrap_input(input, 5, 10);
+        assert_eq!(lines, ["foo ", "bar 猫 ", "logs"]);
+        assert_eq!(lines.concat(), input);
+        assert_eq!(cursor_position(&lines, 4), (1, 0));
+        assert_eq!(cursor_position(&lines, "foo bar 猫".len()), (1, 6));
+        assert_eq!(cursor_position(&lines, input.len()), (2, 4));
+        assert_eq!(wrap_input("longword", 4, 4), ["long", "word"]);
+    }
+
+    #[test]
+    fn short_first_row_wraps_a_wide_character_to_the_next_row() {
+        let lines = wrap_input("猫 cat", 1, 4);
+        assert_eq!(lines, ["", "猫 ", "cat"]);
+        assert_eq!(cursor_position(&lines, 0), (1, 0));
     }
 
     #[test]
