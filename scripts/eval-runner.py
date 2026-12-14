@@ -1179,7 +1179,7 @@ async def run_requested_eval(
         if "project_id" in request:
             evaluator.project_id = request["project_id"]
         if request.get("trial_count") is not None:
-            evaluator.trial_count = normalize_trial_count(request["trial_count"])
+            evaluator.trial_count = request["trial_count"]
 
         request_parameters = request.get("parameters")
         if evaluator.parameters is not None:

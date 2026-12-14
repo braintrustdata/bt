@@ -265,8 +265,13 @@ fn curl_get(url: &str, headers: &[(&str, &str)]) -> String {
 }
 
 fn curl_post(url: &str, headers: &[(&str, &str)], body: &str) -> String {
+    curl_post_with_status(url, headers, body).1
+}
+
+fn curl_post_with_status(url: &str, headers: &[(&str, &str)], body: &str) -> (u16, String) {
     let mut cmd = Command::new("curl");
     cmd.args(["-s", "--max-time", "60", "-X", "POST", "-d", body, url]);
+    cmd.args(["--write-out", "\n%{http_code}"]);
     for (key, value) in headers {
         cmd.arg("-H").arg(format!("{key}: {value}"));
     }
@@ -276,7 +281,11 @@ fn curl_post(url: &str, headers: &[(&str, &str)], body: &str) -> String {
         "curl POST {url} failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    String::from_utf8_lossy(&output.stdout).to_string()
+    let response = String::from_utf8_lossy(&output.stdout);
+    let (body, status) = response
+        .rsplit_once('\n')
+        .expect("curl POST response status");
+    (status.parse().expect("parse HTTP status"), body.to_owned())
 }
 
 #[test]
@@ -463,7 +472,7 @@ fn eval_dev_server_streams_python_events() {
     );
 
     // 6. A trial count in the request runs each row that many times.
-    let trial_body = serde_json::json!({
+    let mut trial_body = serde_json::json!({
         "name": "cli-streaming",
         "data": {
             "data": [
@@ -473,9 +482,12 @@ fn eval_dev_server_streams_python_events() {
         },
         "trial_count": 2,
         "stream": true
-    })
-    .to_string();
-    let trial_response = curl_post(&format!("{base_url}/eval"), &post_headers, &trial_body);
+    });
+    let trial_response = curl_post(
+        &format!("{base_url}/eval"),
+        &post_headers,
+        &trial_body.to_string(),
+    );
     let trial_progress_count = parse_sse_events(&trial_response)
         .iter()
         .filter(|e| e.event == "progress")
@@ -484,6 +496,20 @@ fn eval_dev_server_streams_python_events() {
         trial_progress_count, 4,
         "expected one progress event per row and trial (4), full response:\n{trial_response}"
     );
+
+    trial_body["trial_count"] = serde_json::json!(0);
+    let (status, invalid_trial_response) = curl_post_with_status(
+        &format!("{base_url}/eval"),
+        &post_headers,
+        &trial_body.to_string(),
+    );
+    assert_eq!(
+        status, 400,
+        "invalid trial count response: {invalid_trial_response}"
+    );
+    let error: serde_json::Value =
+        serde_json::from_str(&invalid_trial_response).expect("parse trial count error");
+    assert_eq!(error["error"], "trial_count must be a positive integer");
 
     // 7. Clean up.
     let _ = child.kill();

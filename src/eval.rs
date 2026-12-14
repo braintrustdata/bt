@@ -1771,6 +1771,12 @@ async fn dev_server_eval(
             return json_error_response(actix_web::http::StatusCode::BAD_REQUEST, &err.to_string());
         }
     };
+    if eval_request.trial_count == Some(0) {
+        return json_error_response(
+            actix_web::http::StatusCode::BAD_REQUEST,
+            "trial_count must be a positive integer",
+        );
+    }
     req.extensions_mut()
         .insert(DevEvalName(eval_request.name.clone()));
     if let Err(response) =
