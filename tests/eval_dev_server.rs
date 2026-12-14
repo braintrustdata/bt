@@ -462,7 +462,30 @@ fn eval_dev_server_streams_python_events() {
         "summary should come before done, got events: {event_names:?}"
     );
 
-    // 6. Clean up.
+    // 6. A trial count in the request runs each row that many times.
+    let trial_body = serde_json::json!({
+        "name": "cli-streaming",
+        "data": {
+            "data": [
+                {"input": "hello", "expected": "hello"},
+                {"input": "world", "expected": "world"}
+            ]
+        },
+        "trial_count": 2,
+        "stream": true
+    })
+    .to_string();
+    let trial_response = curl_post(&format!("{base_url}/eval"), &post_headers, &trial_body);
+    let trial_progress_count = parse_sse_events(&trial_response)
+        .iter()
+        .filter(|e| e.event == "progress")
+        .count();
+    assert_eq!(
+        trial_progress_count, 4,
+        "expected one progress event per row and trial (4), full response:\n{trial_response}"
+    );
+
+    // 7. Clean up.
     let _ = child.kill();
     let _ = child.wait();
     for handle in threads {
