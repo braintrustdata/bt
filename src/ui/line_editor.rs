@@ -10,7 +10,8 @@ use crossterm::{
     queue,
     terminal::{disable_raw_mode, enable_raw_mode, size, Clear, ClearType},
 };
-use unicode_width::UnicodeWidthChar;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 struct LineEditor {
     input: String,
@@ -79,6 +80,7 @@ impl LineEditor {
         self.clear_history_selection();
         self.input.insert(self.cursor, ch);
         self.cursor += ch.len_utf8();
+        self.align_cursor();
     }
 
     fn backspace(&mut self) {
@@ -86,9 +88,10 @@ impl LineEditor {
             return;
         }
         self.clear_history_selection();
-        let new_cursor = prev_char_boundary(&self.input, self.cursor);
+        let new_cursor = prev_grapheme_boundary(&self.input, self.cursor);
         self.input.replace_range(new_cursor..self.cursor, "");
         self.cursor = new_cursor;
+        self.align_cursor();
     }
 
     fn delete(&mut self) {
@@ -96,22 +99,23 @@ impl LineEditor {
             return;
         }
         self.clear_history_selection();
-        let next_cursor = next_char_boundary(&self.input, self.cursor);
+        let next_cursor = next_grapheme_boundary(&self.input, self.cursor);
         self.input.replace_range(self.cursor..next_cursor, "");
+        self.align_cursor();
     }
 
     fn move_left(&mut self) {
         if self.cursor == 0 {
             return;
         }
-        self.cursor = prev_char_boundary(&self.input, self.cursor);
+        self.cursor = prev_grapheme_boundary(&self.input, self.cursor);
     }
 
     fn move_right(&mut self) {
         if self.cursor >= self.input.len() {
             return;
         }
-        self.cursor = next_char_boundary(&self.input, self.cursor);
+        self.cursor = next_grapheme_boundary(&self.input, self.cursor);
     }
 
     fn move_home(&mut self) {
@@ -153,6 +157,18 @@ impl LineEditor {
         self.history_index = Some(next_index);
         self.input = self.history[next_index].clone();
         self.cursor = self.input.len();
+    }
+
+    fn align_cursor(&mut self) {
+        // Inserting or removing text can join clusters across the edit point.
+        if self.cursor > 0 {
+            self.cursor = self
+                .input
+                .grapheme_indices(true)
+                .map(|(index, cluster)| index + cluster.len())
+                .find(|&end| end >= self.cursor)
+                .unwrap_or(self.input.len());
+        }
     }
 
     fn clear_history_selection(&mut self) {
@@ -254,18 +270,21 @@ fn wrap_input(mut input: &str, first_width: usize, width: usize) -> Vec<&str> {
         let mut columns = 0;
         let mut word_break = None;
         let mut end = input.len();
-        for (index, ch) in input.char_indices() {
-            columns += ch.width().unwrap_or_default();
+        for (index, cluster) in input.grapheme_indices(true) {
+            let whitespace = cluster.chars().all(char::is_whitespace);
+            columns += cluster.width();
             if columns > limit {
                 end = match word_break {
+                    _ if whitespace && index > 0 => index,
                     Some(word_break) => word_break,
                     None if limit < width => 0,
+                    None if index == 0 => cluster.len(),
                     None => index,
                 };
                 break;
             }
-            if ch.is_whitespace() {
-                word_break = Some(index + ch.len_utf8());
+            if whitespace {
+                word_break = Some(index + cluster.len());
             }
         }
         let (line, rest) = input.split_at(end);
@@ -279,7 +298,7 @@ fn wrap_input(mut input: &str, first_width: usize, width: usize) -> Vec<&str> {
 }
 
 fn display_width(input: &str) -> usize {
-    input.chars().filter_map(UnicodeWidthChar::width).sum()
+    input.width()
 }
 
 fn cursor_position(lines: &[&str], cursor: usize) -> (usize, usize) {
@@ -357,17 +376,24 @@ impl<'a> PromptDisplay<'a> {
             if row == 0 {
                 write!(stdout, "{prompt}")?;
             }
-            write!(stdout, "{line}")?;
+            let line_width = display_width(line);
+            let (visible_line, line_width) = if line_width > width {
+                ("�", 1)
+            } else {
+                (*line, line_width)
+            };
+            write!(stdout, "{visible_line}")?;
             if row < cursor_row {
                 self.rows_before_cursor
-                    .push(display_width(line) + if row == 0 { prompt_width } else { 0 });
+                    .push(line_width + if row == 0 { prompt_width } else { 0 });
             }
         }
         let rows_below_cursor = last - cursor_row - 1;
         if rows_below_cursor > 0 {
             queue!(stdout, MoveUp(rows_below_cursor as u16))?;
         }
-        self.cursor_column = cursor_column + if cursor_row == 0 { prompt_width } else { 0 };
+        self.cursor_column =
+            cursor_column.min(width) + if cursor_row == 0 { prompt_width } else { 0 };
         queue!(stdout, MoveToColumn(self.cursor_column as u16))?;
         stdout.flush()?;
         Ok(())
@@ -398,17 +424,21 @@ impl<'a> PromptDisplay<'a> {
     }
 }
 
-fn prev_char_boundary(s: &str, idx: usize) -> usize {
-    s[..idx].char_indices().last().map(|(i, _)| i).unwrap_or(0)
+fn prev_grapheme_boundary(s: &str, idx: usize) -> usize {
+    s[..idx]
+        .grapheme_indices(true)
+        .next_back()
+        .map_or(0, |(start, _)| start)
 }
 
-fn next_char_boundary(s: &str, idx: usize) -> usize {
+fn next_grapheme_boundary(s: &str, idx: usize) -> usize {
     if idx >= s.len() {
         return s.len();
     }
-    let mut iter = s[idx..].char_indices();
-    iter.next();
-    iter.next().map(|(i, _)| idx + i).unwrap_or_else(|| s.len())
+    s[idx..]
+        .graphemes(true)
+        .next()
+        .map_or(s.len(), |cluster| idx + cluster.len())
 }
 
 #[cfg(test)]
@@ -454,6 +484,22 @@ mod tests {
         let lines = wrap_input("猫 cat", 1, 4);
         assert_eq!(lines, ["", "猫 ", "cat"]);
         assert_eq!(cursor_position(&lines, 0), (1, 0));
+    }
+
+    #[test]
+    fn joined_emoji_stays_together_in_wrapping_and_cursor_movement() {
+        let input = "a 👩‍💻 b";
+        let lines = wrap_input(input, 4, 6);
+        assert_eq!(lines, ["a 👩‍💻", " b"]);
+        assert_eq!(cursor_position(&lines, "a 👩‍💻 ".len()), (1, 1));
+        assert_eq!(cursor_position(&[input], "a 👩‍💻".len()), (0, 4));
+
+        let mut editor = LineEditor::new(vec![input.into()]);
+        editor.history_prev();
+        editor.move_left();
+        editor.move_left();
+        editor.backspace();
+        assert_eq!(editor.input(), "a  b");
     }
 
     #[test]
