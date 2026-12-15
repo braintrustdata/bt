@@ -34,6 +34,13 @@ Examples:
   bt sql -p project-name \"SELECT * FROM logs WHERE created > now() - interval 1 day LIMIT 5\"
   cat query.sql | bt sql
   bt sql --non-interactive \"SELECT count(*) FROM project_logs('project-name') WHERE created > now() - interval 1 day\"
+
+Score queries:
+  Use shape => 'summary' for trace-level scorer results.
+  Summary averages scores and can omit null keys from multi-output scorers.
+  For exact score maps, query spans within a bounded time range; inspect scorer output if keys are missing.
+  Summary key counts do not establish billed usage: recorded null keys count too.
+  See https://docs.braintrust.dev/reference/sql/query-structure
 ")]
 pub struct SqlArgs {
     /// SQL query to execute. Use FROM logs with --project as shorthand for project_logs(...)

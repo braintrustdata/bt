@@ -579,12 +579,24 @@ fn append_core_reference_links(discovered: &mut Vec<(String, String, String)>) {
         .iter()
         .map(|(_, _, url)| canonical_docs_url(url))
         .collect::<BTreeSet<_>>();
-    if seen.insert(canonical_docs_url(SQL_REFERENCE_DOC_URL)) {
-        discovered.push((
-            SQL_REFERENCE_DOC_TITLE.to_string(),
-            CORE_REFERENCE_WORKFLOW.to_string(),
-            SQL_REFERENCE_DOC_URL.to_string(),
-        ));
+    for (title, url) in [
+        (SQL_REFERENCE_DOC_TITLE, SQL_REFERENCE_DOC_URL),
+        (
+            "SQL query structure",
+            "https://docs.braintrust.dev/reference/sql/query-structure.md",
+        ),
+        (
+            "SQL best practices",
+            "https://docs.braintrust.dev/reference/sql/best-practices.md",
+        ),
+    ] {
+        if seen.insert(canonical_docs_url(url)) {
+            discovered.push((
+                title.to_string(),
+                CORE_REFERENCE_WORKFLOW.to_string(),
+                url.to_string(),
+            ));
+        }
     }
 }
 
@@ -856,7 +868,19 @@ mod tests {
             "https://www.braintrust.dev/docs/reference/sql.md".to_string(),
         )];
         append_core_reference_links(&mut discovered);
-        assert_eq!(discovered.len(), 1);
+        append_core_reference_links(&mut discovered);
+        let paths = discovered
+            .iter()
+            .map(|(_, workflow, url)| workflow_relative_path(url, workflow))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(discovered.len(), 3);
+        assert_eq!(
+            paths,
+            ["sql.md", "sql/query-structure.md", "sql/best-practices.md"]
+                .into_iter()
+                .map(PathBuf::from)
+                .collect()
+        );
     }
 
     #[test]
