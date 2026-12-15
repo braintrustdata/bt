@@ -262,13 +262,28 @@ fn write_profile_secrets(config_home: &Path, profiles: &[&str]) {
 }
 
 #[cfg(unix)]
-fn use_fake_credential_store(cmd: &mut Command, bin_dir: &Path) {
+fn bt_command_with_unavailable_credential_store(bin_dir: &Path) -> Command {
+    // Keep fallback tests isolated from the developer's real macOS Keychain.
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut cmd = Command::new("/usr/bin/sandbox-exec");
+        cmd.args([
+            "-p",
+            r#"(version 1) (allow default) (deny process-exec (literal "/usr/bin/security"))"#,
+        ])
+        .arg(assert_cmd::cargo::cargo_bin!("bt"));
+        cmd
+    };
+    #[cfg(not(target_os = "macos"))]
+    let mut cmd = bt_command();
+
+    clear_braintrust_auth_env(&mut cmd);
     fs::create_dir_all(bin_dir).expect("create fake credential bin dir");
     let security = bin_dir.join("security");
     write_executable(&security);
     fs::write(
         &security,
-        "#!/bin/sh\ncase \"$1\" in\n  find-generic-password|delete-generic-password) exit 44 ;;\n  *) exit 1 ;;\nesac\n",
+        "#!/bin/sh\n: > \"${0%/*}/security-called\"\ncase \"$1\" in\n  find-generic-password|delete-generic-password) exit 44 ;;\n  *) exit 1 ;;\nesac\n",
     )
     .expect("write fake security");
 
@@ -285,6 +300,7 @@ fn use_fake_credential_store(cmd: &mut Command, bin_dir: &Path) {
         paths.extend(std::env::split_paths(&path));
     }
     cmd.env("PATH", std::env::join_paths(paths).expect("join PATH"));
+    cmd
 }
 
 #[test]
@@ -536,9 +552,7 @@ fn profiles_delete_removes_metadata_and_credentials() {
     )
     .expect("write global config");
 
-    let mut cmd = bt_command();
-    clear_braintrust_auth_env(&mut cmd);
-    use_fake_credential_store(&mut cmd, fake_bin.path());
+    let mut cmd = bt_command_with_unavailable_credential_store(fake_bin.path());
     cmd.env("HOME", home.path())
         .env("XDG_CONFIG_HOME", config_home.path())
         .args(["profiles", "delete", "test-profile", "--force", "--json"])
@@ -588,9 +602,7 @@ fn profiles_delete_preserves_profile_when_a_config_update_fails() {
     )
     .expect("write global config");
 
-    let mut cmd = bt_command();
-    clear_braintrust_auth_env(&mut cmd);
-    use_fake_credential_store(&mut cmd, fake_bin.path());
+    let mut cmd = bt_command_with_unavailable_credential_store(fake_bin.path());
     cmd.current_dir(repo.path())
         .env("HOME", home.path())
         .env("XDG_CONFIG_HOME", config_home.path())
@@ -647,9 +659,7 @@ fn logout_all_removes_every_saved_login_without_revoking_credentials() {
     )
     .expect("write global config");
 
-    let mut cmd = bt_command();
-    clear_braintrust_auth_env(&mut cmd);
-    use_fake_credential_store(&mut cmd, fake_bin.path());
+    let mut cmd = bt_command_with_unavailable_credential_store(fake_bin.path());
     let output = cmd
         .current_dir(repo.path())
         .env("HOME", home.path())
@@ -722,9 +732,7 @@ fn logout_all_preserves_every_profile_when_a_config_update_fails() {
     )
     .expect("write global config");
 
-    let mut cmd = bt_command();
-    clear_braintrust_auth_env(&mut cmd);
-    use_fake_credential_store(&mut cmd, fake_bin.path());
+    let mut cmd = bt_command_with_unavailable_credential_store(fake_bin.path());
     cmd.current_dir(repo.path())
         .env("HOME", home.path())
         .env("XDG_CONFIG_HOME", config_home.path())
@@ -798,9 +806,7 @@ fn profiles_rename_moves_credentials_and_updates_config() {
     )
     .expect("write global config");
 
-    let mut cmd = bt_command();
-    clear_braintrust_auth_env(&mut cmd);
-    use_fake_credential_store(&mut cmd, fake_bin.path());
+    let mut cmd = bt_command_with_unavailable_credential_store(fake_bin.path());
     cmd.env("HOME", home.path())
         .env("XDG_CONFIG_HOME", config_home.path())
         .args([
@@ -836,6 +842,11 @@ fn profiles_rename_moves_credentials_and_updates_config() {
     .expect("parse secret store");
     assert!(secrets["secrets"].get("old-profile").is_none());
     assert_eq!(secrets["secrets"]["renamed-profile"], "test-api-key");
+    #[cfg(target_os = "macos")]
+    assert!(
+        !fake_bin.path().join("security-called").exists(),
+        "Keychain commands must ignore security executables on PATH"
+    );
 
     let config: serde_json::Value = serde_json::from_str(
         &fs::read_to_string(config_home.path().join("bt/config.json")).expect("read config"),
@@ -863,9 +874,7 @@ fn profiles_rename_keeps_both_names_resolvable_when_a_config_update_fails() {
     )
     .expect("write global config");
 
-    let mut cmd = bt_command();
-    clear_braintrust_auth_env(&mut cmd);
-    use_fake_credential_store(&mut cmd, fake_bin.path());
+    let mut cmd = bt_command_with_unavailable_credential_store(fake_bin.path());
     cmd.current_dir(repo.path())
         .env("HOME", home.path())
         .env("XDG_CONFIG_HOME", config_home.path())
@@ -914,9 +923,7 @@ fn profiles_rename_moves_oauth_credentials() {
     )
     .expect("write secret store");
 
-    let mut cmd = bt_command();
-    clear_braintrust_auth_env(&mut cmd);
-    use_fake_credential_store(&mut cmd, fake_bin.path());
+    let mut cmd = bt_command_with_unavailable_credential_store(fake_bin.path());
     cmd.env("HOME", home.path())
         .env("XDG_CONFIG_HOME", config_home.path())
         .args(["profiles", "rename", "old-oauth", "renamed-oauth", "--json"])
@@ -1022,9 +1029,7 @@ fn profiles_repair_accepts_an_explicit_deleted_profile_for_keychain_cleanup() {
     )
     .expect("write secret store");
 
-    let mut cmd = bt_command();
-    clear_braintrust_auth_env(&mut cmd);
-    use_fake_credential_store(&mut cmd, fake_bin.path());
+    let mut cmd = bt_command_with_unavailable_credential_store(fake_bin.path());
     cmd.env("HOME", home.path())
         .env("XDG_CONFIG_HOME", config_home.path())
         .args(["profiles", "repair", "deleted", "--force", "--json"])
@@ -1498,7 +1503,11 @@ fn trace_enable_persists_environment_auth_and_completes_setup() {
         r#"{"installed":[]}"#,
     );
 
-    bt_trace_environment_command(config_home.path())
+    bt_command_with_unavailable_credential_store(bin_dir.path())
+        .env("XDG_CONFIG_HOME", config_home.path())
+        .env("BRAINTRUST_API_KEY", "test-api-key")
+        .env("BRAINTRUST_API_URL", "http://127.0.0.1:1")
+        .env("BRAINTRUST_ORG_NAME", "test-org")
         .env("HOME", home.path())
         .env("PATH", bin_dir.path())
         .env("AGENT_SETUP_LOG", state_dir.path().join("codex.log"))
@@ -3795,9 +3804,7 @@ fn login_json_reports_the_selected_org() {
     let config = tempfile::tempdir().unwrap();
     let bin = tempfile::tempdir().unwrap();
     let (url, server) = serve_login_once();
-    let mut cmd = bt_command();
-    clear_braintrust_auth_env(&mut cmd);
-    use_fake_credential_store(&mut cmd, bin.path());
+    let mut cmd = bt_command_with_unavailable_credential_store(bin.path());
     let output = cmd
         .env("BRAINTRUST_API_KEY", "test-key")
         .env("HOME", home.path())
@@ -3851,9 +3858,7 @@ fn oauth_refresh_diagnostics_require_verbose() {
             r#"{"secrets":{"oauth_refresh::test-profile":"test-refresh-token"}}"#,
         )
         .unwrap();
-        let mut cmd = bt_command();
-        clear_braintrust_auth_env(&mut cmd);
-        use_fake_credential_store(&mut cmd, bin.path());
+        let mut cmd = bt_command_with_unavailable_credential_store(bin.path());
         cmd.env("HOME", home.path())
             .env("XDG_CONFIG_HOME", config.path())
             .args(["login", "--refresh", "--profile", "test-profile", "--json"]);

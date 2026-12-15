@@ -43,6 +43,9 @@ pub(crate) fn migrate_windows_auth(worker: bool) -> Result<()> {
     windows_store::migrate_helper(worker)
 }
 
+// Avoid a spawn attempt for every PATH entry before the system utility.
+#[cfg(target_os = "macos")]
+const MACOS_SECURITY: &str = "/usr/bin/security";
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 const KEYCHAIN_SERVICE: &str = "com.braintrust.bt.cli";
 const OAUTH_SCOPE: &str = "mcp";
@@ -3384,7 +3387,7 @@ fn secret_store_path() -> Result<PathBuf> {
 fn save_profile_secret_keychain(profile_name: &str, api_key: &str) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
-        let output = Command::new("security")
+        let output = Command::new(MACOS_SECURITY)
             .args([
                 "add-generic-password",
                 "-a",
@@ -3463,7 +3466,7 @@ fn save_profile_secret_keychain(profile_name: &str, api_key: &str) -> Result<()>
 fn load_profile_secret_keychain(profile_name: &str) -> Result<Option<String>> {
     #[cfg(target_os = "macos")]
     {
-        let output = Command::new("security")
+        let output = Command::new(MACOS_SECURITY)
             .args([
                 "find-generic-password",
                 "-a",
@@ -3542,7 +3545,7 @@ fn load_profile_secret_keychain(profile_name: &str) -> Result<Option<String>> {
 fn delete_profile_secret_keychain(profile_name: &str) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
-        let output = Command::new("security")
+        let output = Command::new(MACOS_SECURITY)
             .args([
                 "delete-generic-password",
                 "-a",
