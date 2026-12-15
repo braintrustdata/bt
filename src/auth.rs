@@ -45,6 +45,8 @@ pub(crate) fn migrate_windows_auth(worker: bool) -> Result<()> {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 const KEYCHAIN_SERVICE: &str = "com.braintrust.bt.cli";
+#[cfg(target_os = "macos")]
+const MACOS_SECURITY_PATH: &str = "/usr/bin/security";
 const OAUTH_SCOPE: &str = "mcp";
 const OAUTH_CALLBACK_TIMEOUT: Duration = Duration::from_secs(300);
 const OAUTH_REFRESH_SAFETY_WINDOW_SECONDS: u64 = 60;
@@ -3384,7 +3386,7 @@ fn secret_store_path() -> Result<PathBuf> {
 fn save_profile_secret_keychain(profile_name: &str, api_key: &str) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
-        let output = Command::new("security")
+        let output = Command::new(MACOS_SECURITY_PATH)
             .args([
                 "add-generic-password",
                 "-a",
@@ -3463,7 +3465,7 @@ fn save_profile_secret_keychain(profile_name: &str, api_key: &str) -> Result<()>
 fn load_profile_secret_keychain(profile_name: &str) -> Result<Option<String>> {
     #[cfg(target_os = "macos")]
     {
-        let output = Command::new("security")
+        let output = Command::new(MACOS_SECURITY_PATH)
             .args([
                 "find-generic-password",
                 "-a",
@@ -3542,7 +3544,7 @@ fn load_profile_secret_keychain(profile_name: &str) -> Result<Option<String>> {
 fn delete_profile_secret_keychain(profile_name: &str) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
-        let output = Command::new("security")
+        let output = Command::new(MACOS_SECURITY_PATH)
             .args([
                 "delete-generic-password",
                 "-a",
