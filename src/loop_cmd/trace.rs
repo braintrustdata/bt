@@ -106,7 +106,7 @@ impl LoopLoggingSession {
         let id = new_uuid_id();
         let span_id = new_uuid_id();
         let root_span_id = span_id.clone();
-        let parent = loop_logging_parent(project_id, &id, &root_span_id, &span_id);
+        let parent = loop_logging_parent(project_id, &id, &root_span_id, &span_id)?;
         let mut event = json!({
             "id": id,
             "root_span_id": root_span_id,
@@ -195,13 +195,18 @@ fn parse_loop_trace_parent_project_name(parent: &str) -> Result<Option<String>> 
     }
 }
 
-fn loop_logging_parent(project_id: &str, id: &str, root_span_id: &str, span_id: &str) -> String {
+fn loop_logging_parent(
+    project_id: &str,
+    id: &str,
+    root_span_id: &str,
+    span_id: &str,
+) -> Result<String> {
     let mut parent = SpanComponents::new(SpanObjectType::ProjectLogs);
     parent.object_id = Some(project_id.to_string());
-    parent.row_id = Some(id.to_string());
-    parent.root_span_id = Some(root_span_id.to_string());
-    parent.span_id = Some(span_id.to_string());
-    parent.to_str()
+    parent.row_id = Some(id.parse().context("invalid Loop row ID")?);
+    parent.root_span_id = Some(root_span_id.parse().context("invalid Loop trace ID")?);
+    parent.span_id = Some(span_id.parse().context("invalid Loop span ID")?);
+    Ok(parent.to_str())
 }
 
 async fn insert_loop_logging_event(client: &ApiClient, event: Value) -> Result<()> {
