@@ -101,7 +101,12 @@ fn start_mock_auth_server() -> (u16, thread::JoinHandle<()>) {
 /// Mock API server that handles auth, experiment registration, and log ingestion.
 /// Counts the number of log rows received via the `/logs3` endpoint so that
 /// tests can verify all SDK log events were flushed before a given point.
-fn start_mock_api_server() -> (u16, Arc<AtomicUsize>, thread::JoinHandle<()>) {
+fn start_mock_api_server() -> (
+    u16,
+    Arc<AtomicUsize>,
+    Arc<Mutex<Vec<serde_json::Value>>>,
+    thread::JoinHandle<()>,
+) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock api server");
     let port = listener.local_addr().unwrap().port();
     listener
@@ -110,6 +115,8 @@ fn start_mock_api_server() -> (u16, Arc<AtomicUsize>, thread::JoinHandle<()>) {
 
     let log_row_count = Arc::new(AtomicUsize::new(0));
     let count_clone = Arc::clone(&log_row_count);
+    let experiments = Arc::new(Mutex::new(Vec::new()));
+    let experiments_clone = Arc::clone(&experiments);
 
     let handle = thread::spawn(move || {
         for stream in listener.incoming() {
@@ -144,8 +151,18 @@ fn start_mock_api_server() -> (u16, Arc<AtomicUsize>, thread::JoinHandle<()>) {
             } else if first_line.contains("/v1/project") {
                 r#"{"id":"proj-test","name":"test-project"}"#.to_string()
             } else if first_line.contains("/v1/experiment") && !first_line.contains("/summarize") {
+                if first_line.starts_with("POST ") {
+                    experiments_clone
+                        .lock()
+                        .unwrap()
+                        .push(serde_json::from_str(body).expect("experiment body"));
+                }
                 r#"{"id":"exp-test","name":"test-experiment","project_id":"proj-test"}"#.to_string()
             } else if first_line.contains("/experiment/register") {
+                experiments_clone
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::from_str(body).expect("experiment body"));
                 r#"{"project": {"id": "proj-test", "name": "test"}, "experiment": {"id": "exp-test", "name": "test"}}"#.to_string()
             } else {
                 r#"{}"#.to_string()
@@ -161,7 +178,7 @@ fn start_mock_api_server() -> (u16, Arc<AtomicUsize>, thread::JoinHandle<()>) {
         }
     });
 
-    (port, log_row_count, handle)
+    (port, log_row_count, experiments, handle)
 }
 
 /// Find an available TCP port.
@@ -554,6 +571,165 @@ fn eval_dev_server_streams_python_events() {
     }
 }
 
+#[test]
+fn eval_dev_server_registers_javascript_experiment_details() {
+    if !common::command_exists("node") {
+        return;
+    }
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let fixture_dir = root.join("tests/evals/js/eval-esm");
+    if !fixture_dir.join("node_modules/braintrust").exists() {
+        let (program, args): (&str, &[&str]) = if common::command_exists("pnpm") {
+            ("pnpm", &["install", "--ignore-scripts", "--no-lockfile"])
+        } else {
+            ("npm", &["install", "--ignore-scripts", "--no-package-lock"])
+        };
+        assert!(Command::new(program)
+            .args(args)
+            .current_dir(&fixture_dir)
+            .status()
+            .expect("install JS dependencies")
+            .success());
+    }
+    let (mock_api_port, _, experiments, _mock_handle) = start_mock_api_server();
+    let dev_port = free_port();
+    let mut child = common::TestChild(
+        Command::new(bt_binary_path(&root))
+            .args([
+                "eval",
+                "--dev",
+                "--dev-port",
+                &dev_port.to_string(),
+                "tests/basic.eval.mjs",
+            ])
+            .current_dir(&fixture_dir)
+            .env(
+                "BRAINTRUST_APP_URL",
+                format!("http://127.0.0.1:{mock_api_port}"),
+            )
+            .env(
+                "BRAINTRUST_API_URL",
+                format!("http://127.0.0.1:{mock_api_port}"),
+            )
+            .env("BRAINTRUST_API_KEY", "test-key")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn JS dev server"),
+    );
+    let output = Arc::new(Mutex::new(String::new()));
+    let stdout = spawn_output_collector(child.stdout.take().unwrap(), Arc::clone(&output));
+    let stderr = spawn_output_collector(child.stderr.take().unwrap(), Arc::clone(&output));
+    wait_for_output(
+        &mut child,
+        &output,
+        "Starting eval dev server",
+        Duration::from_secs(60),
+    );
+    thread::sleep(Duration::from_millis(500));
+    let body = serde_json::json!({
+        "name": "test-cli-eval-esm [experimentName=Basic Test]",
+        "data": {"data": [{"input": "hello", "expected": "hello"}]},
+        "metadata": {"environment": "test", "nested": {"run": 1}},
+        "tags": ["test-tag"],
+        "repo_info": {"branch": "test-branch", "commit": "fake-commit", "dirty": true},
+        "stream": true
+    });
+    let response = curl_post(
+        &format!("http://127.0.0.1:{dev_port}/eval"),
+        &[
+            ("x-bt-auth-token", "test-key"),
+            ("x-bt-org-name", "test-org"),
+            ("Content-Type", "application/json"),
+        ],
+        &body.to_string(),
+    );
+    let experiments = experiments.lock().unwrap();
+    let experiment = experiments.first().unwrap_or_else(|| {
+        panic!(
+            "experiment was not registered; response: {response}; output: {}",
+            output.lock().unwrap()
+        )
+    });
+    assert_eq!(experiment["metadata"], body["metadata"]);
+    assert_eq!(experiment["tags"], body["tags"]);
+    assert_eq!(experiment["repo_info"], body["repo_info"]);
+    drop(experiments);
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = stdout.join();
+    let _ = stderr.join();
+}
+
+#[test]
+fn eval_dev_server_rejects_experiment_details_for_go_runners() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let fixture_dir = tempfile::tempdir().expect("fixture directory");
+    std::fs::write(fixture_dir.path().join("main.go"), "package main\n").unwrap();
+    let (mock_auth_port, _mock_handle) = start_mock_auth_server();
+    let dev_port = free_port();
+    let mut child = common::TestChild(
+        Command::new(bt_binary_path(&root))
+            .args([
+                "eval",
+                "--dev",
+                "--dev-port",
+                &dev_port.to_string(),
+                "--language",
+                "go",
+                "--runner",
+            ])
+            .arg(bt_binary_path(&root))
+            .arg("main.go")
+            .current_dir(fixture_dir.path())
+            .env(
+                "BRAINTRUST_APP_URL",
+                format!("http://127.0.0.1:{mock_auth_port}"),
+            )
+            .env("BRAINTRUST_API_KEY", "test-key")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn Go dev server"),
+    );
+    let output = Arc::new(Mutex::new(String::new()));
+    let stdout = spawn_output_collector(child.stdout.take().unwrap(), Arc::clone(&output));
+    let stderr = spawn_output_collector(child.stderr.take().unwrap(), Arc::clone(&output));
+    wait_for_output(
+        &mut child,
+        &output,
+        "Starting eval dev server",
+        Duration::from_secs(60),
+    );
+    thread::sleep(Duration::from_millis(500));
+    for field in ["metadata", "tags", "repo_info"] {
+        let mut body = serde_json::json!({"name":"test-eval", "data":{"data":[]}});
+        body[field] = if field == "tags" {
+            serde_json::json!([])
+        } else {
+            serde_json::json!({})
+        };
+        let (status, response) = curl_post_with_status(
+            &format!("http://127.0.0.1:{dev_port}/eval"),
+            &[
+                ("x-bt-auth-token", "test-key"),
+                ("x-bt-org-name", "test-org"),
+                ("Content-Type", "application/json"),
+            ],
+            &body.to_string(),
+        );
+        assert_eq!(status, 400, "{response}");
+        assert!(
+            response.contains("not yet supported by Go eval runners"),
+            "{response}"
+        );
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = stdout.join();
+    let _ = stderr.join();
+}
+
 struct StreamingEvalResult {
     events: Vec<SseEvent>,
     marker_existed_at_done: bool,
@@ -650,7 +826,7 @@ fn eval_dev_server_done_deferred_until_process_exit() {
     };
 
     let bt_path = bt_binary_path(&root);
-    let (mock_api_port, log_row_count, _mock_handle) = start_mock_api_server();
+    let (mock_api_port, log_row_count, experiments, _mock_handle) = start_mock_api_server();
 
     let marker_dir = tempfile::tempdir().expect("create temp dir");
     let marker_path = marker_dir.path().join("atexit_marker");
@@ -704,6 +880,9 @@ fn eval_dev_server_done_deferred_until_process_exit() {
 
     let eval_body = serde_json::json!({
         "name": "cli-atexit-flush",
+        "metadata": {"environment": "test", "nested": {"run": 1}},
+        "tags": ["test-tag"],
+        "repo_info": {"branch": "test-branch", "commit": "fake-commit", "dirty": true},
         "data": {
             "data": [
                 {"input": "hello", "expected": "hello"},
@@ -715,6 +894,23 @@ fn eval_dev_server_done_deferred_until_process_exit() {
     .to_string();
 
     let result = streaming_eval_post(&base_url, &eval_body, &marker_path, &log_row_count);
+    let experiments = experiments.lock().unwrap();
+    let experiment = experiments.first().unwrap_or_else(|| {
+        panic!(
+            "experiment was not registered; events: {:?}; output: {}",
+            result.events,
+            output.lock().unwrap()
+        )
+    });
+    assert_eq!(
+        experiment["metadata"],
+        serde_json::json!({"environment": "test", "nested": {"run": 1}})
+    );
+    assert_eq!(experiment["tags"], serde_json::json!(["test-tag"]));
+    assert_eq!(experiment["repo_info"]["branch"], "test-branch");
+    assert_eq!(experiment["repo_info"]["commit"], "fake-commit");
+    assert_eq!(experiment["repo_info"]["dirty"], true);
+    drop(experiments);
 
     let event_names: Vec<&str> = result.events.iter().map(|e| e.event.as_str()).collect();
 
@@ -786,7 +982,7 @@ fn eval_dev_server_parent_accepted() {
     };
 
     let bt_path = bt_binary_path(&root);
-    let (mock_api_port, _log_row_count, _mock_handle) = start_mock_api_server();
+    let (mock_api_port, _log_row_count, _experiments, _mock_handle) = start_mock_api_server();
 
     let dev_port = free_port();
     let mut child = common::TestChild(
@@ -904,7 +1100,7 @@ fn eval_dev_server_parent_dict_accepted() {
     };
 
     let bt_path = bt_binary_path(&root);
-    let (mock_api_port, _log_row_count, _mock_handle) = start_mock_api_server();
+    let (mock_api_port, _log_row_count, _experiments, _mock_handle) = start_mock_api_server();
 
     let dev_port = free_port();
     let mut child = common::TestChild(
