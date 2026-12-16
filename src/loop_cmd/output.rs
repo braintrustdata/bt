@@ -1,13 +1,15 @@
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 
 use anyhow::Result;
 use serde::Serialize;
+use serde_json::Value;
 use uuid::Uuid;
 
 use crate::ui::{header, is_quiet, print_with_pager, styled_table};
 
+use super::events::Message;
 use super::runtime::ThreadPage;
-use super::turn::{Message, Report, Status, TurnFailure};
+use super::turn::{Report, Status};
 
 pub(super) fn json(value: &impl Serialize) -> Result<()> {
     println!("{}", serde_json::to_string(value)?);
@@ -117,3 +119,37 @@ pub(super) fn terminal_text(value: &str) -> String {
 pub(super) fn quote_arg(value: &str) -> String {
     format!("'{}'", terminal_text(value).replace('\'', "'\\''"))
 }
+
+#[derive(Debug)]
+pub(crate) struct TurnFailure {
+    pub(super) report: Report,
+    pub(super) dashboard: String,
+}
+
+impl TurnFailure {
+    pub(crate) fn json(&self) -> Option<Value> {
+        let mut value = serde_json::to_value(&self.report).ok()?;
+        value["dashboard_url"] = Value::String(self.dashboard.clone());
+        Some(value)
+    }
+}
+
+impl fmt::Display for TurnFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let report = &self.report;
+        write!(
+            f,
+            "Loop turn {} in thread {}",
+            report.turn_id, report.thread_id
+        )?;
+        if let Some(error) = &report.error {
+            write!(f, " {error}")?;
+        }
+        if !report.status.terminal() {
+            write!(f, "\nOpen the thread in Loop: {}", self.dashboard)?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for TurnFailure {}

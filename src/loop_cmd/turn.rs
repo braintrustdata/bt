@@ -1,13 +1,13 @@
 use std::collections::HashSet;
-use std::fmt;
 use std::time::Duration;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use braintrust_sdk_rust::api::backend::HttpError;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
 
+use super::events::{self, ApprovalEvent};
 use super::runtime::{Event, EventPage, EventQuery, Runtime, ThreadRef};
 
 const EVENT_PAGE_SIZE: u32 = 100;
@@ -43,78 +43,6 @@ impl Status {
     }
 }
 
-#[derive(Debug)]
-pub(super) struct Approval {
-    pub session_id: String,
-    pub approval_id: String,
-    pub tool_name: Option<String>,
-    pub message: Option<String>,
-    pub justification: Option<String>,
-    pub request: Value,
-}
-
-#[derive(Deserialize)]
-struct ApprovalPayload {
-    approval_id: String,
-    tool_name: Option<String>,
-    message: Option<String>,
-    justification: Option<String>,
-    #[serde(default)]
-    request: Value,
-}
-
-impl Approval {
-    pub(super) fn from_event(event: &Event) -> Result<Self> {
-        let payload: ApprovalPayload = serde_json::from_value(event.data["payload"].clone())
-            .context("invalid Loop approval request")?;
-        Ok(Self {
-            session_id: event
-                .session_id
-                .clone()
-                .context("Loop approval is missing its session ID")?,
-            approval_id: payload.approval_id,
-            tool_name: payload.tool_name,
-            message: payload.message,
-            justification: payload.justification,
-            request: payload.request,
-        })
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct TurnFailure {
-    pub(super) report: Report,
-    pub(super) dashboard: String,
-}
-
-impl TurnFailure {
-    pub(crate) fn json(&self) -> Option<Value> {
-        let mut value = serde_json::to_value(&self.report).ok()?;
-        value["dashboard_url"] = Value::String(self.dashboard.clone());
-        Some(value)
-    }
-}
-
-impl fmt::Display for TurnFailure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let report = &self.report;
-        write!(
-            f,
-            "Loop turn {} in thread {}",
-            report.turn_id, report.thread_id
-        )?;
-        if let Some(error) = &report.error {
-            write!(f, " {error}")?;
-        }
-        if !report.status.terminal() {
-            write!(f, "\nOpen the thread in Loop: {}", self.dashboard)?;
-        }
-        Ok(())
-    }
-}
-
-impl std::error::Error for TurnFailure {}
-
 #[derive(Default)]
 pub(super) struct Progress {
     cursor: Option<String>,
@@ -131,7 +59,7 @@ impl Progress {
     fn observe(&mut self, event: Event) {
         match event.kind() {
             "messages" => {
-                if let Some(last) = messages(&event)
+                if let Some(last) = events::messages(&event)
                     .filter(|message| message.role == "assistant")
                     .last()
                 {
@@ -153,16 +81,14 @@ impl Progress {
             }
             _ => {}
         }
-        if let Some(id) = event.data["payload"]["approval_id"].as_str() {
-            match event.custom_kind() {
-                Some("agent_runtime.approval_requested") => {
-                    self.approvals.insert(id.to_owned());
-                }
-                Some("agent_runtime.approval_response") => {
-                    self.approvals.remove(id);
-                }
-                _ => {}
+        match events::approval_event(&event) {
+            Some(ApprovalEvent::Requested(Some(id))) => {
+                self.approvals.insert(id.to_owned());
             }
+            Some(ApprovalEvent::Responded(Some(id))) => {
+                self.approvals.remove(id);
+            }
+            _ => {}
         }
         self.event_ids.insert(event.id);
     }
@@ -426,37 +352,4 @@ fn retryable(error: &anyhow::Error) -> bool {
                 .downcast_ref::<reqwest::Error>()
                 .is_some_and(|error| error.is_timeout() || error.is_connect() || error.is_body())
     })
-}
-
-#[derive(Serialize)]
-pub(super) struct Message {
-    pub role: String,
-    pub text: String,
-}
-
-pub(super) fn messages(event: &Event) -> impl Iterator<Item = Message> + '_ {
-    event
-        .data
-        .get("messages")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|message| {
-            let role = message.get("role")?.as_str()?;
-            if !matches!(role, "user" | "assistant") {
-                return None;
-            }
-            let text = match message.get("content")? {
-                Value::String(text) => text.clone(),
-                Value::Array(parts) => parts
-                    .iter()
-                    .filter_map(|part| part.get("text").and_then(Value::as_str))
-                    .collect::<String>(),
-                _ => return None,
-            };
-            (!text.trim().is_empty()).then(|| Message {
-                role: role.into(),
-                text,
-            })
-        })
 }

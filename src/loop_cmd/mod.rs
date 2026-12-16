@@ -1,12 +1,13 @@
 mod chat;
+mod events;
 mod models;
 mod output;
 mod runtime;
+mod send;
 mod trace;
 mod turn;
 
-use std::io::{self, IsTerminal, Read};
-use std::path::PathBuf;
+use std::io::{self, IsTerminal};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -23,7 +24,7 @@ use self::runtime::{
     Agent, EventQuery, Runtime, Selection, Submission, SubmitTurn, ThreadRef, UserMessage,
 };
 
-pub(crate) use self::turn::TurnFailure;
+pub(crate) use self::output::TurnFailure;
 
 #[derive(Debug, Args)]
 #[command(after_help = "\
@@ -54,7 +55,7 @@ enum Command {
     /// Read recent messages from a thread
     View(ViewArgs),
     /// Send a message and wait for the turn to finish
-    Send(SendArgs),
+    Send(send::Args),
 }
 
 #[derive(Debug, Args)]
@@ -87,43 +88,6 @@ struct ChatArgs {
     /// Reattach to this exact accepted turn, including a turn still in the queue
     #[arg(long, requires = "thread")]
     turn: Option<Uuid>,
-
-    #[command(flatten)]
-    settings: Settings,
-
-    #[command(flatten)]
-    wait: WaitOptions,
-}
-
-#[derive(Debug, Args)]
-struct SendArgs {
-    /// Message to send
-    #[arg(value_name = "MESSAGE", required_unless_present = "message_file")]
-    message: Option<String>,
-
-    /// Read a UTF-8 prompt from a file, or use - to read stdin
-    #[arg(long, conflicts_with = "message")]
-    message_file: Option<PathBuf>,
-
-    /// Full ID of an existing thread. Omit to create a thread
-    #[arg(long)]
-    thread: Option<Uuid>,
-
-    /// Name of the new thread
-    #[arg(long, conflicts_with = "thread")]
-    thread_name: Option<String>,
-
-    /// Report the accepted thread and turn as a JSON event on stderr
-    #[arg(long)]
-    print_accepted: bool,
-
-    /// Exit when a turn needs human approval. The turn remains open in Loop
-    #[arg(long)]
-    fail_on_approval: bool,
-
-    /// Reuse this key with the same thread to retry a submission safely
-    #[arg(long, requires = "thread", value_parser = clap::builder::NonEmptyStringValueParser::new())]
-    idempotency_key: Option<String>,
 
     #[command(flatten)]
     settings: Settings,
@@ -217,12 +181,7 @@ pub async fn run(mut base: BaseArgs, args: LoopArgs) -> Result<()> {
         );
     }
     let message = match &command {
-        Command::Send(args) => {
-            args.settings.selection()?;
-            base.no_input = true;
-            crate::ui::set_no_input(true);
-            Some(read_message(args)?)
-        }
+        Command::Send(args) => Some(args.prepare(&mut base)?),
         _ => None,
     };
     let read_only = matches!(command, Command::List(_) | Command::View(_));
@@ -252,35 +211,14 @@ pub async fn run(mut base: BaseArgs, args: LoopArgs) -> Result<()> {
             output::history(&history, &client.ctx.project.name, base.json)
         }
         Command::Send(args) => {
-            client
-                .send(args, message.as_deref().context("missing Loop message")?)
-                .await
+            send::run(
+                &client,
+                args,
+                message.as_deref().context("missing Loop message")?,
+            )
+            .await
         }
     }
-}
-
-fn read_message(args: &SendArgs) -> Result<String> {
-    let message = match (&args.message, &args.message_file) {
-        (Some(message), _) => message.clone(),
-        (_, Some(file)) if file.as_os_str() == "-" => {
-            let mut stdin = io::stdin();
-            if stdin.is_terminal() {
-                bail!("--message-file - requires piped input. Use: bt loop send \"message\"");
-            }
-            let mut message = String::new();
-            stdin
-                .read_to_string(&mut message)
-                .context("read Loop message from stdin")?;
-            message
-        }
-        (_, Some(file)) => std::fs::read_to_string(file)
-            .with_context(|| format!("read Loop message from {}", file.display()))?,
-        _ => bail!("a Loop message is required"),
-    };
-    if message.trim().is_empty() {
-        bail!("the Loop message must contain text");
-    }
-    Ok(message)
 }
 
 struct ProjectLoop {
@@ -312,62 +250,17 @@ impl ProjectLoop {
             )
             .await?;
         let next_cursor = page.cursor;
-        let messages = page.events.iter().rev().flat_map(turn::messages).collect();
+        let messages = page
+            .events
+            .iter()
+            .rev()
+            .flat_map(events::messages)
+            .collect();
         Ok(History {
             thread_id: id,
             messages,
             next_cursor,
         })
-    }
-
-    async fn send(&self, args: SendArgs, message: &str) -> Result<()> {
-        let parent = trace::resolve(&self.ctx, args.settings.trace_parent.as_deref()).await?;
-        let settings = args.settings.selection()?;
-        let id = match args.thread {
-            Some(id) => id,
-            None => {
-                self.runtime
-                    .create(&self.agent, settings, args.thread_name.as_deref())
-                    .await?
-                    .id
-            }
-        };
-        let thread = self.thread(id);
-        let dashboard = self.dashboard(thread.id);
-        let submission = tokio::select! {
-            result = self.submit(thread, message, settings, parent.as_deref(), args.idempotency_key.as_deref()) => {
-                result.with_context(|| format!("Open the thread in Loop to check the submission: {dashboard}"))?
-            }
-            result = tokio::signal::ctrl_c() => {
-                result.context("listen for interruption")?;
-                bail!("Interrupted before Loop acknowledged the submission. Check {dashboard}");
-            }
-        };
-        let thread = self.thread(submission.thread.id);
-        let dashboard = self.dashboard(thread.id);
-        output::accepted(
-            thread.id,
-            &submission.turn.id,
-            &dashboard,
-            self.structured,
-            args.print_accepted,
-        );
-        let mut progress = turn::Progress::default();
-        let report = turn::wait(
-            &self.runtime,
-            &thread,
-            &submission.turn.id,
-            args.wait.timeout,
-            args.fail_on_approval,
-            &mut progress,
-            |event| {
-                if event.custom_kind() == Some("agent_runtime.approval_requested") {
-                    eprintln!("Loop is waiting for human review. Open {dashboard}");
-                }
-            },
-        )
-        .await;
-        output::result(report, dashboard, self.structured)
     }
 
     fn dashboard(&self, thread: Uuid) -> String {

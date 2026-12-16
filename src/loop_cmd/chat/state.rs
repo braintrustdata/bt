@@ -7,10 +7,11 @@ use ratatui::{
 };
 use uuid::Uuid;
 
+use crate::loop_cmd::events::{self, Approval, ApprovalEvent};
 use crate::loop_cmd::models::ModelChoice;
 use crate::loop_cmd::output::terminal_text;
 use crate::loop_cmd::runtime::{Event, ThreadRef};
-use crate::loop_cmd::turn::{self, Approval};
+use crate::loop_cmd::turn;
 use crate::loop_cmd::Harness;
 
 use super::tool::{ToolCall, ToolState};
@@ -182,7 +183,7 @@ impl Chat {
     pub(super) fn apply_event(&mut self, event: &Event, live: bool, show_users: bool) {
         match event.kind() {
             "messages" => {
-                for message in turn::messages(event) {
+                for message in events::messages(event) {
                     let text = terminal_text(&message.text);
                     if message.role == "assistant" {
                         // Transient deltas may start partway through a reply.
@@ -245,8 +246,8 @@ impl Chat {
     }
 
     fn track_approval(&mut self, event: &Event, announce: bool) {
-        match event.custom_kind() {
-            Some("agent_runtime.approval_requested") => match Approval::from_event(event) {
+        match events::approval_event(event) {
+            Some(ApprovalEvent::Requested(_)) => match Approval::from_event(event) {
                 Ok(approval) => {
                     if announce {
                         self.notice(
@@ -261,16 +262,10 @@ impl Chat {
                 }
                 Err(error) => self.notice("Approval", &format!("{error:#}")),
             },
-            Some("agent_runtime.approval_response") => {
-                if let Some(id) = event
-                    .data
-                    .pointer("/payload/approval_id")
-                    .and_then(|value| value.as_str())
-                {
-                    self.pending.remove(id);
-                    if self.review.as_deref() == Some(id) {
-                        self.review = None;
-                    }
+            Some(ApprovalEvent::Responded(Some(id))) => {
+                self.pending.remove(id);
+                if self.review.as_deref() == Some(id) {
+                    self.review = None;
                 }
             }
             _ => {}
