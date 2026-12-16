@@ -28,7 +28,6 @@ try:
         set_thread_pool_max_workers,
     )
     from braintrust.logger import Dataset, init as init_logger_experiment, parent_context, _internal_get_global_state
-    from braintrust.git_fields import RepoInfo
     from braintrust.parameters import parameters_to_json_schema, validate_parameters
 
     try:
@@ -1195,6 +1194,8 @@ async def run_requested_eval(
         if request.get("tags") is not None:
             evaluator.tags = request["tags"]
         if request.get("repo_info") is not None:
+            from braintrust.git_fields import RepoInfo
+
             evaluator.repo_info = RepoInfo(**request["repo_info"])
 
         request_parameters = request.get("parameters")
