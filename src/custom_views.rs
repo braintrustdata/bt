@@ -2073,16 +2073,10 @@ mod tests {
     }
 
     fn test_client(api_url: &str) -> ApiClient {
-        let login = braintrust_sdk_rust::LoginState::new();
-        login.set(
-            "sk-test".to_string(),
-            "a62dfe69-c4f4-5cce-8915-66ba56903b53".to_string(),
-            "test-org".to_string(),
-            api_url.to_string(),
-            api_url.to_string(),
-        );
         ApiClient::new(&crate::auth::LoginContext {
-            login,
+            api_key: "sk-test".to_string(),
+            org_id: "a62dfe69-c4f4-5cce-8915-66ba56903b53".to_string(),
+            org_name: "test-org".to_string(),
             profile: None,
             api_url: api_url.to_string(),
             app_url: api_url.to_string(),

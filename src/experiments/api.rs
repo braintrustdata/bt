@@ -127,7 +127,6 @@ mod tests {
     use super::*;
     use crate::auth::LoginContext;
     use actix_web::{dev::ServerHandle, web, App, HttpResponse, HttpServer};
-    use braintrust_sdk_rust::LoginState;
     use serde_json::json;
     use std::{collections::BTreeMap, net::TcpListener};
 
@@ -144,16 +143,10 @@ mod tests {
         let handle = server.handle();
         tokio::spawn(server);
 
-        let login = LoginState::new();
-        login.set(
-            "test-key".into(),
-            "test-org-id".into(),
-            "test-org".into(),
-            api_url.clone(),
-            api_url.clone(),
-        );
         let client = ApiClient::new(&LoginContext {
-            login,
+            api_key: "test-key".into(),
+            org_id: "test-org-id".into(),
+            org_name: "test-org".into(),
             app_url: api_url.clone(),
             api_url,
             profile: None,

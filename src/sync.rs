@@ -579,7 +579,7 @@ pub async fn run(base: BaseArgs, args: SyncArgs) -> Result<()> {
     let project = base
         .project
         .clone()
-        .or_else(|| crate::config::configured_project_for_context(ctx.login.org_name().as_deref()));
+        .or_else(|| crate::config::configured_project_for_context(Some(ctx.org_name.as_str())));
     let app_public_url = base.resolved_app_public_url(&ctx.app_url).to_string();
 
     match command {
@@ -608,7 +608,7 @@ pub(crate) async fn push_jsonl_file(base: BaseArgs, args: SyncPushFileArgs) -> R
     let project = base
         .project
         .clone()
-        .or_else(|| crate::config::configured_project_for_context(ctx.login.org_name().as_deref()));
+        .or_else(|| crate::config::configured_project_for_context(Some(ctx.org_name.as_str())));
     let app_public_url = base.resolved_app_public_url(&ctx.app_url).to_string();
 
     run_push(
