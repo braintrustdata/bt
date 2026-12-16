@@ -159,6 +159,10 @@ fn start_mock_api_server() -> (
                 }
                 r#"{"id":"exp-test","name":"test-experiment","project_id":"proj-test"}"#.to_string()
             } else if first_line.contains("/experiment/register") {
+                experiments_clone
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::from_str(body).expect("experiment body"));
                 r#"{"project": {"id": "proj-test", "name": "test"}, "experiment": {"id": "exp-test", "name": "test"}}"#.to_string()
             } else {
                 r#"{}"#.to_string()
@@ -565,6 +569,96 @@ fn eval_dev_server_streams_python_events() {
     for handle in threads {
         let _ = handle.join();
     }
+}
+
+#[test]
+fn eval_dev_server_registers_javascript_experiment_details() {
+    if !common::command_exists("node") {
+        return;
+    }
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let fixture_dir = root.join("tests/evals/js/eval-esm");
+    if !fixture_dir.join("node_modules/braintrust").exists() {
+        let (program, args): (&str, &[&str]) = if common::command_exists("pnpm") {
+            ("pnpm", &["install", "--ignore-scripts", "--no-lockfile"])
+        } else {
+            ("npm", &["install", "--ignore-scripts", "--no-package-lock"])
+        };
+        assert!(Command::new(program)
+            .args(args)
+            .current_dir(&fixture_dir)
+            .status()
+            .expect("install JS dependencies")
+            .success());
+    }
+    let (mock_api_port, _, experiments, _mock_handle) = start_mock_api_server();
+    let dev_port = free_port();
+    let mut child = common::TestChild(
+        Command::new(bt_binary_path(&root))
+            .args([
+                "eval",
+                "--dev",
+                "--dev-port",
+                &dev_port.to_string(),
+                "tests/basic.eval.mjs",
+            ])
+            .current_dir(&fixture_dir)
+            .env(
+                "BRAINTRUST_APP_URL",
+                format!("http://127.0.0.1:{mock_api_port}"),
+            )
+            .env(
+                "BRAINTRUST_API_URL",
+                format!("http://127.0.0.1:{mock_api_port}"),
+            )
+            .env("BRAINTRUST_API_KEY", "test-key")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn JS dev server"),
+    );
+    let output = Arc::new(Mutex::new(String::new()));
+    let stdout = spawn_output_collector(child.stdout.take().unwrap(), Arc::clone(&output));
+    let stderr = spawn_output_collector(child.stderr.take().unwrap(), Arc::clone(&output));
+    wait_for_output(
+        &mut child,
+        &output,
+        "Starting eval dev server",
+        Duration::from_secs(60),
+    );
+    thread::sleep(Duration::from_millis(500));
+    let body = serde_json::json!({
+        "name": "test-cli-eval-esm [experimentName=Basic Test]",
+        "data": {"data": [{"input": "hello", "expected": "hello"}]},
+        "metadata": {"environment": "test", "nested": {"run": 1}},
+        "tags": ["test-tag"],
+        "repo_info": {"branch": "test-branch", "commit": "fake-commit", "dirty": true},
+        "stream": true
+    });
+    let response = curl_post(
+        &format!("http://127.0.0.1:{dev_port}/eval"),
+        &[
+            ("x-bt-auth-token", "test-key"),
+            ("x-bt-org-name", "test-org"),
+            ("Content-Type", "application/json"),
+        ],
+        &body.to_string(),
+    );
+    let experiments = experiments.lock().unwrap();
+    let experiment = experiments.first().unwrap_or_else(|| {
+        panic!(
+            "experiment was not registered; response: {response}; output: {}",
+            output.lock().unwrap()
+        )
+    });
+    assert_eq!(experiment["metadata"], body["metadata"]);
+    assert_eq!(experiment["tags"], body["tags"]);
+    assert_eq!(experiment["repo_info"], body["repo_info"]);
+    drop(experiments);
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = stdout.join();
+    let _ = stderr.join();
 }
 
 struct StreamingEvalResult {
