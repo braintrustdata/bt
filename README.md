@@ -435,7 +435,7 @@ Useful flags:
 
 ## `bt loop`
 
-Use `bt loop chat --project test-project --model MODEL_ID` to chat in a project where Loop is enabled. Use the model ID configured in Braintrust, or set `BRAINTRUST_LOOP_MODEL` for repeated use. Specify `--endpoint` if the model uses a named provider endpoint. List threads and copy a thread ID to reopen a chat or read its messages.
+Use `bt loop chat --project test-project` to chat in a project where Loop is enabled. Chat loads the default model for a new thread and the saved model when you reopen one. Use `--model` or `BRAINTRUST_LOOP_MODEL` to choose a different model. Specify `--endpoint` if the model uses a named provider endpoint. List threads and copy a thread ID to reopen a chat or read its messages.
 
 ```bash
 bt loop list --project test-project
@@ -450,9 +450,13 @@ printf '%s\n' 'What changed in this project today?' |
   bt loop send --message-file - --project test-project --model MODEL_ID --no-input --json
 ```
 
-After Loop accepts the message, JSON output includes `thread_id`, `turn_id`, `status`, and `answer`. Only `completed` exits zero. `send` waits for a terminal result by default. Use `--timeout` to limit the local wait. Pressing Ctrl-C or reaching the timeout leaves the turn running in Loop.
+After Loop accepts the message, `send --json` writes one result to stdout with `thread_id`, `turn_id`, `status`, and `answer`. Failed results also include `dashboard_url`. Only `completed` exits zero. The answer is the last nonempty assistant message. A completed tool-only turn has an empty answer.
 
-If an unattended turn needs approval, `send` keeps waiting and prints a dashboard link to stderr. Open it as the user who submitted the turn to review the action. In interactive chat, press Ctrl+R when review is requested to inspect the action and choose whether to allow it once or deny it.
+`--timeout` starts when Loop acknowledges the submission. It limits the local wait and leaves the remote turn running. Use `--print-accepted` to get a JSON event on stderr as soon as there is a turn ID, or use a caller-managed deadline to bound the whole process, including reading stdin. If an acknowledgment is lost, inspect the thread before submitting again. To make a retry safe, use the same `--thread`, `--idempotency-key`, and prompt on both attempts. The hosted runtime deduplicates submissions with the same key on that thread for the same user within its retention window.
+
+When Loop requests approval, `send` prints a dashboard link to stderr even with `--quiet`. It keeps waiting by default. Use `--fail-on-approval` to exit with `approval_required` and leave the decision to a human. In chat, use Ctrl+R to review an action. After a timeout, use `/resume` to keep following the current turn. To reopen an exact accepted turn, use `bt loop chat --thread THREAD_ID --turn TURN_ID`.
+
+`--trace-parent project_name:NAME` sends the trace to the named project. The runtime owns the trace, so its lifecycle follows the remote turn when the CLI detaches.
 
 ## `bt sql`
 

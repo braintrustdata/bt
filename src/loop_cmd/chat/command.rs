@@ -10,6 +10,7 @@ pub(super) enum Command {
     Harness,
     Endpoint,
     Exit,
+    Resume,
 }
 
 pub(super) struct Suggestion {
@@ -20,7 +21,7 @@ pub(super) struct Suggestion {
 
 use Command::{Endpoint, Exit, Harness, Help, Model, Settings};
 
-const COMMANDS: [Suggestion; 7] = [
+const COMMANDS: [Suggestion; 8] = [
     Suggestion {
         name: "/help",
         description: "Show chat help",
@@ -45,6 +46,11 @@ const COMMANDS: [Suggestion; 7] = [
         name: "/endpoint",
         description: "Set an endpoint or clear it",
         command: Endpoint,
+    },
+    Suggestion {
+        name: "/resume",
+        description: "Keep following the current turn",
+        command: Command::Resume,
     },
     Suggestion {
         name: "/exit",

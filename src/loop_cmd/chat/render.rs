@@ -138,7 +138,18 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
     );
     let review_style = tone(Color::LightYellow);
     let mut footer_text = vec![Span::raw("  ")];
-    let shortcuts = if pending > 0 {
+    let review_size = (
+        area.width.saturating_sub(2).min(82),
+        area.height.saturating_sub(2).min(24),
+    );
+    let can_review = review_size.0 >= 34 && review_size.1 >= 8;
+    let shortcuts = if chat.resume.is_some() {
+        "/resume  follow current turn    Ctrl+C  exit"
+    } else if chat.submitting && !chat.busy {
+        "Check the last submission in Loop"
+    } else if pending > 0 && !can_review {
+        "Resize to review approval"
+    } else if pending > 0 {
         footer_text.push(Span::styled(
             format!("{pending} awaiting review    "),
             review_style,
@@ -156,11 +167,8 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
     frame.render_widget(Paragraph::new(Line::from(footer_text)), footer);
 
     if let Some(approval) = chat.review.as_ref().and_then(|id| chat.pending.get(id)) {
-        let size = (
-            area.width.saturating_sub(4).min(82),
-            area.height.saturating_sub(2).min(24),
-        );
-        if size.0 < 38 || size.1 < 8 {
+        let size = review_size;
+        if !can_review {
             return;
         }
         let card = Rect::new(
@@ -215,8 +223,8 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
             decisions,
         );
         chat.review_rendered = true;
-    } else if !chat.busy {
-        if !suggestions.is_empty() {
+    } else {
+        if !chat.busy && !suggestions.is_empty() {
             let count = suggestions.len();
             let height = (count as u16).min(5).min(composer.y - log.y);
             let menu = Rect::new(composer.x, composer.y - height, composer.width, height);
@@ -588,7 +596,7 @@ mod tests {
             modifiers: KeyModifiers::NONE,
         });
         let scrolled = draw_chat(&mut chat, 80, 15);
-        assert!(scrolled.lines().nth(10).unwrap().contains("/exit"));
+        assert!(scrolled.lines().nth(10).unwrap().contains("/resume"));
         assert!(!scrolled.contains(" › /"));
 
         chat.editor
@@ -706,9 +714,9 @@ mod tests {
         assert!(matches!(chat.review_key(yes), ReviewAction::None));
         chat.review_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
         assert!(matches!(chat.review_key(yes), ReviewAction::None));
-        draw_chat(&mut chat, 30, 12);
+        assert!(draw_chat(&mut chat, 30, 12).contains("Resize to"));
         assert!(matches!(chat.review_key(yes), ReviewAction::None));
-        let view = draw_chat(&mut chat, 76, 22);
+        let view = draw_chat(&mut chat, 40, 20);
         assert!(view.contains("Review requested action"));
         assert!(view.contains("draft text"));
         assert!(matches!(chat.review_key(yes),

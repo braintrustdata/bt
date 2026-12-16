@@ -188,33 +188,25 @@ impl Runtime {
             bail!("Loop watch did not return an event stream");
         }
         let mut stream = response.bytes_stream();
-        let mut buffer = Vec::new();
+        let mut parser = SseParser::default();
         while let Some(chunk) = stream.next().await {
-            buffer.extend_from_slice(&chunk?);
-            while let Some((boundary, separator)) = sse_event_boundary(&buffer) {
-                if boundary > MAX_SSE_FRAME_BYTES {
-                    bail!("Loop event exceeds the maximum frame size");
-                }
-                let frame = parse_sse_event(&buffer[..boundary])?;
-                buffer.drain(..boundary + separator);
-                if let Some(frame) = frame {
-                    match frame.name.as_str() {
-                        "exo_event" => {
-                            let event: Event = serde_json::from_str(&frame.data)
-                                .context("decode Loop watch event")?;
-                            if event.turn_id.as_deref() == Some(turn_id)
-                                && event.kind() != "lingua_stream_chunk"
-                            {
-                                return Ok(());
-                            }
+            for byte in chunk? {
+                let Some(frame) = parser.push(byte)? else {
+                    continue;
+                };
+                match frame.name.as_str() {
+                    "exo_event" => {
+                        let event: Event =
+                            serde_json::from_str(&frame.data).context("decode Loop watch event")?;
+                        if event.turn_id.as_deref() == Some(turn_id)
+                            && event.kind() != "lingua_stream_chunk"
+                        {
+                            return Ok(());
                         }
-                        "error" => bail!("Loop event stream failed: {}", frame.data),
-                        _ => {}
                     }
+                    "error" => bail!("Loop event stream reported an error"),
+                    _ => {}
                 }
-            }
-            if buffer.len() > MAX_SSE_FRAME_BYTES {
-                bail!("Loop event exceeds the maximum frame size");
             }
         }
         Ok(())
@@ -323,6 +315,8 @@ pub(super) struct SubmitTurn<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<&'a str>,
     pub origin_channel: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -393,33 +387,80 @@ struct SseEvent {
     data: String,
 }
 
-fn sse_event_boundary(buffer: &[u8]) -> Option<(usize, usize)> {
-    if let Some(index) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
-        return Some((index, 4));
-    }
-    buffer
-        .windows(2)
-        .position(|window| window == b"\n\n")
-        .map(|index| (index, 2))
+#[derive(Default)]
+struct SseParser {
+    line: Vec<u8>,
+    name: String,
+    data: String,
+    frame_bytes: usize,
+    skip_lf: bool,
 }
 
-fn parse_sse_event(raw_event: &[u8]) -> Result<Option<SseEvent>> {
-    if raw_event.is_empty() {
-        return Ok(None);
-    }
-    let text = std::str::from_utf8(raw_event).context("failed to parse Loop Runtime SSE frame")?;
-    let mut name = "message".to_string();
-    let mut data = Vec::new();
-    for raw_line in text.lines() {
-        let line = raw_line.trim_end_matches('\r');
-        if let Some(value) = line.strip_prefix("event:") {
-            name = value.trim().to_string();
-        } else if let Some(value) = line.strip_prefix("data:") {
-            data.push(value.trim_start().to_string());
+impl SseParser {
+    fn push(&mut self, byte: u8) -> Result<Option<SseEvent>> {
+        // A CR ends the line immediately. Swallow its optional LF even when
+        // it arrives in a later network chunk.
+        if std::mem::take(&mut self.skip_lf) && byte == b'\n' {
+            return Ok(None);
         }
+        self.frame_bytes += 1;
+        if self.frame_bytes > MAX_SSE_FRAME_BYTES {
+            bail!("Loop event exceeds the maximum frame size");
+        }
+        if !matches!(byte, b'\r' | b'\n') {
+            self.line.push(byte);
+            return Ok(None);
+        }
+        self.skip_lf = byte == b'\r';
+        if self.line.is_empty() {
+            self.frame_bytes = 0;
+            let name = std::mem::take(&mut self.name);
+            let mut data = std::mem::take(&mut self.data);
+            return Ok(data.pop().map(|_| SseEvent { name, data }));
+        }
+        let line = std::str::from_utf8(&self.line).context("decode Loop SSE line")?;
+        if !line.starts_with(':') {
+            let (field, value) = line.split_once(':').unwrap_or((line, ""));
+            let value = value.strip_prefix(' ').unwrap_or(value);
+            match field {
+                "event" => self.name = value.to_owned(),
+                "data" => {
+                    self.data.push_str(value);
+                    self.data.push('\n');
+                }
+                _ => {}
+            }
+        }
+        self.line.clear();
+        Ok(None)
     }
-    Ok(Some(SseEvent {
-        name,
-        data: data.join("\n"),
-    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sse_dispatches_mixed_line_endings_in_arrival_order() {
+        let mut parser = SseParser::default();
+        let chunks: &[&[u8]] = &[
+            b"event: first\ndata: one\n\nevent: second\r",
+            b"\ndata: two\r\n\r",
+            b"\nevent: third\rdata: three\rdata: four\r\r",
+        ];
+        let events: Vec<_> = chunks
+            .iter()
+            .flat_map(|chunk| chunk.iter())
+            .filter_map(|&byte| parser.push(byte).unwrap())
+            .map(|event| (event.name, event.data))
+            .collect();
+        assert_eq!(
+            events,
+            [
+                ("first".into(), "one".into()),
+                ("second".into(), "two".into()),
+                ("third".into(), "three\nfour".into())
+            ]
+        );
+    }
 }

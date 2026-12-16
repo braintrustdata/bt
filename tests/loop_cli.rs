@@ -23,6 +23,12 @@ enum Scenario {
     Canceled,
     Timeout,
     Rejected,
+    ReplayedPage,
+    BrokenWatch,
+    MalformedWatch,
+    OversizedWatch,
+    TraceProject,
+    WatchDenied,
 }
 
 struct Fixture {
@@ -122,7 +128,11 @@ async fn serve(req: HttpRequest, bytes: web::Bytes, fixture: web::Data<Fixture>)
         assert_eq!(data["input"][0]["role"], "user");
         assert_eq!(data["model"], "test-model");
         assert!(data.get("harness").is_none());
-        assert!(data.get("parent").is_none());
+        if matches!(fixture.scenario, Scenario::TraceProject) {
+            assert_eq!(data["parent"], format!("project_id:{PROJECT}"));
+        } else {
+            assert!(data.get("parent").is_none());
+        }
         return HttpResponse::Accepted().json(json!({
             "agent": agent, "thread": thread(),
             "turn": {"id": TURN, "session_id": SESSION}, "harness": "codex",
@@ -153,6 +163,7 @@ async fn serve(req: HttpRequest, bytes: web::Bytes, fixture: web::Data<Fixture>)
                     >= 2
                 {
                     page(vec![
+                        message("partial", "assistant", "Earlier assistant message"),
                         message("event-2", "assistant", "Complete answer"),
                         end,
                     ])
@@ -202,12 +213,47 @@ async fn serve(req: HttpRequest, bytes: web::Bytes, fixture: web::Data<Fixture>)
                 event("event-2", json!({"type": "error", "message": "canceled"})),
                 end,
             ]),
+            Scenario::ReplayedPage => page(
+                (0..100)
+                    .map(|index| {
+                        message(&format!("repeat-{index}"), "assistant", "Synthetic reply")
+                    })
+                    .collect(),
+            ),
+            Scenario::BrokenWatch | Scenario::MalformedWatch | Scenario::OversizedWatch
+                if requests
+                    .iter()
+                    .filter(|(_, uri, _)| uri.contains("/event?"))
+                    .count()
+                    >= 4 =>
+            {
+                page(vec![message("event-2", "assistant", "Durable reply"), end])
+            }
+            Scenario::BrokenWatch
+            | Scenario::MalformedWatch
+            | Scenario::OversizedWatch
+            | Scenario::WatchDenied => page(vec![]),
+            Scenario::TraceProject => page(vec![end]),
             Scenario::Timeout | Scenario::Rejected => page(vec![]),
         };
     }
     if path == format!("{thread_path}/event/watch") && method == "GET" {
+        if matches!(fixture.scenario, Scenario::BrokenWatch) {
+            return HttpResponse::Ok()
+                .content_type("text/html")
+                .body("<html>Watch unavailable</html>");
+        }
+        if matches!(fixture.scenario, Scenario::WatchDenied) {
+            return HttpResponse::Forbidden().finish();
+        }
         let mut response = HttpResponse::Ok();
         response.content_type("text/event-stream; charset=utf-8");
+        if matches!(fixture.scenario, Scenario::MalformedWatch) {
+            return response.body("event: exo_event\ndata: {\n\n");
+        }
+        if matches!(fixture.scenario, Scenario::OversizedWatch) {
+            return response.body(format!("data: {}\n\n", "x".repeat(8 * 1024 * 1024)));
+        }
         if matches!(fixture.scenario, Scenario::Reconnect) {
             assert_eq!(query, "after=event-1");
             if requests
@@ -341,7 +387,7 @@ fn list_history_and_send_use_canonical_thread_routes() {
             result(fixture.run(&["list", "--cursor", next], None), true)["threads"],
             json!([])
         );
-        let view = result(fixture.run(&["view", THREAD, "--limit", "2"], None), true);
+        let view = result(fixture.run(&["view", THREAD, "--limit", "3"], None), true);
         assert_eq!(view["messages"][1]["text"], "Recent answer");
         let cursor = view["next_cursor"].as_str().unwrap();
         assert_eq!(
@@ -446,6 +492,7 @@ fn unattended_send_blocks_until_the_dashboard_resolves_approval() {
         assert!(!note.contains("omit-this"));
         let report = result(output, true);
         assert_eq!(report["status"], "completed");
+        assert_eq!(report["answer"], "");
         assert_eq!(report["turn_id"], TURN);
         assert_eq!(runner.request_count("POST", "/turn"), 1);
         assert_eq!(runner.request_count("POST", "/approval-response"), 0);
@@ -548,5 +595,119 @@ fn missing_model_fails_before_creating_a_thread() {
             .unwrap()
             .contains("--model"));
         assert_eq!(runner.request_count("POST", "/thread"), 0);
+    });
+}
+
+#[test]
+fn watch_failure_falls_back_to_durable_reads_but_authorization_failure_stops() {
+    for scenario in [
+        Scenario::BrokenWatch,
+        Scenario::MalformedWatch,
+        Scenario::OversizedWatch,
+    ] {
+        with_fixture(scenario, |runner| {
+            let report = result(
+                runner.run(
+                    &["send", "--thread", THREAD, "--timeout", "4s", "test"],
+                    None,
+                ),
+                true,
+            );
+            assert_eq!(report["answer"], "Durable reply");
+            assert_eq!(runner.request_count("GET", "/event/watch"), 1);
+        });
+    }
+    with_fixture(Scenario::WatchDenied, |runner| {
+        let report = result(
+            runner.run(
+                &["send", "--thread", THREAD, "--timeout", "4s", "test"],
+                None,
+            ),
+            false,
+        );
+        assert_eq!(report["status"], "incomplete");
+        assert!(report["error"].as_str().unwrap().contains("403"));
+        assert_eq!(runner.request_count("GET", "/event/watch"), 1);
+    });
+}
+
+#[test]
+fn replayed_event_page_is_rejected_before_watching() {
+    with_fixture(Scenario::ReplayedPage, |runner| {
+        let report = result(
+            runner.run(
+                &["send", "--thread", THREAD, "--timeout", "4s", "test"],
+                None,
+            ),
+            false,
+        );
+        assert_eq!(report["status"], "incomplete");
+        assert!(report["error"]
+            .as_str()
+            .unwrap()
+            .contains("cursor did not advance"));
+        assert_eq!(runner.request_count("GET", "/event/watch"), 0);
+    });
+}
+
+#[test]
+fn unattended_approval_can_return_an_accepted_event_and_exit() {
+    with_fixture(Scenario::Approval, |runner| {
+        let output = runner.run(
+            &[
+                "send",
+                "--thread",
+                THREAD,
+                "--idempotency-key",
+                "test-retry",
+                "--print-accepted",
+                "--fail-on-approval",
+                "--quiet",
+                "--timeout",
+                "4s",
+                "test",
+            ],
+            None,
+        );
+        let stderr = String::from_utf8(output.stderr.clone()).unwrap();
+        let accepted: Value = serde_json::from_str(
+            stderr
+                .lines()
+                .find(|line| line.contains("\"event\":\"accepted\""))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(accepted["turn_id"], TURN);
+        assert!(stderr.contains("waiting for human review"));
+        let report = result(output, false);
+        assert_eq!(report["status"], "approval_required");
+        assert_eq!(report["dashboard_url"], accepted["dashboard_url"]);
+        assert_eq!(runner.request_count("POST", "/approval-response"), 0);
+        let requests = runner.fixture.requests.lock().unwrap();
+        assert!(requests.iter().any(|(method, uri, body)| method == "POST"
+            && uri.ends_with("/turn")
+            && body["idempotency_key"] == "test-retry"));
+    });
+}
+
+#[test]
+fn trace_project_is_passed_to_the_runtime_without_local_span_writes() {
+    with_fixture(Scenario::TraceProject, |runner| {
+        let report = result(
+            runner.run(
+                &[
+                    "send",
+                    "--thread",
+                    THREAD,
+                    "--trace-parent",
+                    "project_name:test-project",
+                    "test",
+                ],
+                None,
+            ),
+            true,
+        );
+        assert_eq!(report["status"], "completed");
+        assert_eq!(runner.request_count("POST", "/logs3"), 0);
     });
 }

@@ -44,8 +44,8 @@ use crate::http::ApiRoutes;
 use super::models::{self, ModelChoice, ModelDiscovery};
 use super::output::terminal_text;
 use super::runtime::{ApprovalResponse, Event, EventQuery, Selection, ThreadRef};
-use super::trace::TraceParentState;
-use super::turn::{self, Approval, Status};
+use super::trace;
+use super::turn::{self, Approval};
 use super::{ChatArgs, Harness, ProjectLoop, Settings};
 use command::Command;
 use tool::{ToolCall, ToolState};
@@ -53,10 +53,42 @@ use tool::{ToolCall, ToolState};
 const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 type Screen = Terminal<CrosstermBackend<Stdout>>;
 
-pub(super) async fn run(client: &ProjectLoop, routes: ApiRoutes, mut args: ChatArgs) -> Result<()> {
-    let mut trace = TraceParentState::new(args.settings.trace_parent.as_deref())?;
-    let thread = args.thread.map(|id| client.thread(id));
+pub(super) async fn run(client: &ProjectLoop, routes: ApiRoutes, args: ChatArgs) -> Result<()> {
     let mut chat = Chat::new(terminal_text(&client.ctx.project.name));
+    #[cfg(unix)]
+    let result = {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut terminate = signal(SignalKind::terminate())?;
+        let mut interrupt = signal(SignalKind::interrupt())?;
+        tokio::select! {
+            biased;
+            result = run_chat(client, routes, args, &mut chat) => result,
+            _ = terminate.recv() => Err(anyhow::anyhow!("Loop chat terminated")),
+            _ = interrupt.recv() => Ok(()),
+        }
+    };
+    #[cfg(not(unix))]
+    let result = run_chat(client, routes, args, &mut chat).await;
+    if let Some(thread) = chat.thread {
+        if chat.submitting {
+            eprintln!(
+                "Loop has not acknowledged the submission. Check {}",
+                client.dashboard(thread)
+            );
+        } else if chat.turn.is_some() {
+            eprintln!("Turn can continue at {}", client.dashboard(thread));
+        }
+    }
+    result
+}
+
+async fn run_chat(
+    client: &ProjectLoop,
+    routes: ApiRoutes,
+    mut args: ChatArgs,
+    chat: &mut Chat,
+) -> Result<()> {
+    let thread = args.thread.map(|id| client.thread(id));
     let mut use_default = thread.is_none() && args.settings.model.is_none();
     let mut save_settings = thread.is_some()
         && (args.settings.model.is_some()
@@ -93,19 +125,30 @@ pub(super) async fn run(client: &ProjectLoop, routes: ApiRoutes, mut args: ChatA
         if let Some(harness) = harness? {
             if args.settings.harness == Harness::Default {
                 if let Some(harness) = harness["harness"].as_str() {
-                    args.settings.harness =
-                        Harness::from_str(harness, true).map_err(anyhow::Error::msg)?;
+                    match Harness::from_str(harness, true) {
+                        Ok(harness) => args.settings.harness = harness,
+                        Err(_) => chat.unsupported_harness = Some(terminal_text(harness)),
+                    }
                 }
             }
         }
         chat.thread = Some(thread.id);
         let page = page?;
-        if let Some(turn_id) = turn::open_turn(&page.events) {
+        let active = match args.turn {
+            Some(id) => Some(id.to_string()),
+            None => turn::open_turn(&client.runtime, &thread, &page).await?,
+        };
+        if let Some(turn_id) = active {
             let (progress, events) =
-                turn::restore(&client.runtime, &thread, turn_id, &page.events).await?;
-            chat.restore_history(&page.events, turn_id, &events, progress.outcome().is_none());
+                turn::restore(&client.runtime, &thread, &turn_id, &page.events).await?;
+            chat.restore_history(
+                &page.events,
+                &turn_id,
+                &events,
+                progress.outcome().is_none(),
+            );
             if progress.outcome().is_none() {
-                resume = Some((thread, turn_id.to_owned(), progress));
+                resume = Some((thread, turn_id, progress));
             }
         } else {
             for event in page.events.iter().rev() {
@@ -113,37 +156,40 @@ pub(super) async fn run(client: &ProjectLoop, routes: ApiRoutes, mut args: ChatA
             }
         }
     }
-    let guard = TerminalGuard::enter()?;
+    if let Some(harness) = &chat.unsupported_harness {
+        chat.notice("Harness", &format!("This CLI does not recognize the saved harness {harness}. Use /harness to choose one before sending."));
+    }
+    let _guard = TerminalGuard::enter()?;
     let mut screen = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     if let Some((thread, turn_id, progress)) = resume {
         let source = TurnSource::Resume {
             thread,
             turn_id,
             progress,
+            show_users: true,
         };
         if run_turn(
             client,
             &mut screen,
-            &mut chat,
+            chat,
             &args.settings,
             source,
             args.wait.timeout,
         )
         .await?
         {
-            return detach(client, &chat, guard);
+            return Ok(());
         }
     }
     loop {
         if let Some(result) = discovery.try_join_next() {
-            discovery_error = apply_discovery(result, &mut chat, &mut args.settings, use_default);
+            discovery_error = apply_discovery(result, chat, &mut args.settings, use_default);
         }
-        draw(&mut screen, &mut chat, &args.settings)?;
+        draw(&mut screen, chat, &args.settings)?;
         let input = loop {
             if let Some(result) = discovery.try_join_next() {
-                discovery_error =
-                    apply_discovery(result, &mut chat, &mut args.settings, use_default);
-                draw(&mut screen, &mut chat, &args.settings)?;
+                discovery_error = apply_discovery(result, chat, &mut args.settings, use_default);
+                draw(&mut screen, chat, &args.settings)?;
             }
             if let Some(event) = terminal_event()? {
                 break event;
@@ -170,9 +216,38 @@ pub(super) async fn run(client: &ProjectLoop, routes: ApiRoutes, mut args: ChatA
                     if message.is_empty() {
                         continue;
                     }
+                    if message == "/resume" || (!message.starts_with('/') && chat.resume.is_some())
+                    {
+                        if message == "/resume" {
+                            chat.editor.clear();
+                        }
+                        let Some((thread, turn_id, progress, show_users)) = chat.resume.take()
+                        else {
+                            chat.notice("Turn", "There is no acknowledged turn to resume.");
+                            continue;
+                        };
+                        if run_turn(
+                            client,
+                            &mut screen,
+                            chat,
+                            &args.settings,
+                            TurnSource::Resume {
+                                thread,
+                                turn_id,
+                                progress,
+                                show_users,
+                            },
+                            args.wait.timeout,
+                        )
+                        .await?
+                        {
+                            return Ok(());
+                        }
+                        continue;
+                    }
                     if message.starts_with('/') {
                         chat.editor.clear();
-                        match slash_command(&mut args.settings, &mut chat, &message) {
+                        match slash_command(&mut args.settings, chat, &message) {
                             Ok(true) => return Ok(()),
                             Ok(false) => {
                                 if matches!(
@@ -183,13 +258,25 @@ pub(super) async fn run(client: &ProjectLoop, routes: ApiRoutes, mut args: ChatA
                                         use_default = false;
                                     } else if use_default {
                                         args.settings.model = None;
-                                        choose_default(&chat, &mut args.settings);
+                                        choose_default(chat, &mut args.settings);
                                     }
                                     save_settings = chat.thread.is_some();
                                 }
                             }
                             Err(error) => chat.notice("Error", &format!("{error:#}")),
                         }
+                        continue;
+                    }
+                    if chat.submitting {
+                        let thread = chat.thread.context("missing Loop thread")?;
+                        chat.notice("Turn", &format!("The last submission may have been accepted. Check {} and reopen the thread before sending another message.", client.dashboard(thread)));
+                        continue;
+                    }
+                    if chat.unsupported_harness.is_some() {
+                        chat.notice(
+                            "Harness",
+                            "Use /harness to select a supported harness before sending.",
+                        );
                         continue;
                     }
                     if use_default
@@ -199,7 +286,7 @@ pub(super) async fn run(client: &ProjectLoop, routes: ApiRoutes, mut args: ChatA
                             &mut discovery,
                             &mut discovery_error,
                             &mut screen,
-                            &mut chat,
+                            chat,
                             &mut args.settings,
                         )
                         .await?
@@ -226,19 +313,19 @@ pub(super) async fn run(client: &ProjectLoop, routes: ApiRoutes, mut args: ChatA
                         message: &message,
                         selection: settings,
                         save_settings: &mut save_settings,
-                        trace: &mut trace,
+                        trace_parent: args.settings.trace_parent.as_deref(),
                     };
                     if run_turn(
                         client,
                         &mut screen,
-                        &mut chat,
+                        chat,
                         &args.settings,
                         source,
                         args.wait.timeout,
                     )
                     .await?
                     {
-                        return detach(client, &chat, guard);
+                        return Ok(());
                     }
                 } else {
                     chat.editor.key(key);
@@ -322,30 +409,24 @@ async fn wait_for_discovery(
     }
 }
 
-fn detach(client: &ProjectLoop, chat: &Chat, guard: TerminalGuard) -> Result<()> {
-    drop(guard);
-    if let Some(thread) = chat.thread.filter(|_| chat.turn.is_some()) {
-        eprintln!("Turn continues at {}", client.dashboard(thread));
-    }
-    Ok(())
-}
-
 enum TurnSource<'a> {
     Submit {
         message: &'a str,
         selection: Selection<'a>,
         save_settings: &'a mut bool,
-        trace: &'a mut TraceParentState,
+        trace_parent: Option<&'a str>,
     },
     Resume {
         thread: ThreadRef,
         turn_id: String,
         progress: turn::Progress,
+        show_users: bool,
     },
 }
 
 enum Update {
     Opened(ThreadRef),
+    Submitting,
     Accepted(String),
     Event(Event),
     SettingsError(anyhow::Error),
@@ -356,10 +437,21 @@ async fn run_turn(
     screen: &mut Screen,
     chat: &mut Chat,
     settings: &Settings,
-    source: TurnSource<'_>,
+    mut source: TurnSource<'_>,
     timeout: Option<Duration>,
 ) -> Result<bool> {
     let resumed = matches!(source, TurnSource::Resume { .. });
+    let show_users = matches!(
+        source,
+        TurnSource::Resume {
+            show_users: true,
+            ..
+        }
+    );
+    let progress = match &mut source {
+        TurnSource::Resume { progress, .. } => std::mem::take(progress),
+        TurnSource::Submit { .. } => turn::Progress::default(),
+    };
     chat.status = Some(if resumed {
         "Loop is working…"
     } else if chat.thread.is_some() {
@@ -373,13 +465,15 @@ async fn run_turn(
     let existing_thread = chat.thread.map(|id| client.thread(id));
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut work = std::pin::pin!(async {
-        let (thread, turn_id, progress, trace) = match source {
+        let mut progress = progress;
+        let (thread, turn_id) = match source {
             TurnSource::Submit {
                 message,
                 selection,
                 save_settings,
-                trace,
+                trace_parent,
             } => {
+                let parent = trace::resolve(&client.ctx, trace_parent).await?;
                 let thread = match existing_thread {
                     Some(thread) => thread,
                     None => {
@@ -400,19 +494,15 @@ async fn run_turn(
                         }
                     }
                 }
-                let submission = client.submit(thread, message, selection, trace).await?;
-                (
-                    thread,
-                    submission.turn.id,
-                    turn::Progress::default(),
-                    Some(trace),
-                )
+                let _ = tx.send(Update::Submitting);
+                let submission = client
+                    .submit(thread, message, selection, parent.as_deref(), None)
+                    .await?;
+                (thread, submission.turn.id)
             }
             TurnSource::Resume {
-                thread,
-                turn_id,
-                progress,
-            } => (thread, turn_id, progress, None),
+                thread, turn_id, ..
+            } => (thread, turn_id),
         };
         let _ = tx.send(Update::Accepted(turn_id.clone()));
         let report = turn::wait(
@@ -420,51 +510,32 @@ async fn run_turn(
             &thread,
             &turn_id,
             timeout,
-            progress,
+            false,
+            &mut progress,
             |event| {
                 let _ = tx.send(Update::Event(event.clone()));
             },
         )
         .await;
-        if report.status.terminal() {
-            if let Some(trace) = trace {
-                trace.update_turn_end(&client.ctx.client).await;
-            }
-        }
-        Ok::<_, anyhow::Error>(report)
+        Ok::<_, anyhow::Error>((report, progress))
     });
     let mut approvals = FuturesUnordered::new();
     let mut ticks = tokio::time::interval(FRAME_INTERVAL);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut dirty = true;
-    let mut finished = false;
-    loop {
+    let result = loop {
         tokio::select! {
-            result = &mut work, if !finished => {
+            result = &mut work => {
                 while let Ok(update) = rx.try_recv() {
-                    chat.update(update, resumed);
+                    chat.update(update, show_users);
                 }
-                chat.stop_tool_spinners();
-                chat.pending.clear();
-                chat.review = None;
-                chat.turn = None;
-                match result {
-                    Ok(report) if report.status == Status::Completed => {}
-                    Ok(report) => {
-                        if let Some(error) = report.error {
-                            chat.notice("Turn", &error);
-                        }
-                    }
-                    Err(error) => chat.notice("Error", &format!("{error:#}")),
-                }
-                finished = true;
+                break result;
+            }
+            Some(update) = rx.recv() => {
+                chat.update(update, show_users);
                 dirty = true;
             }
-            Some(update) = rx.recv(), if !finished => {
-                chat.update(update, resumed);
-                dirty = true;
-            }
-            Some((approval_id, approved, result)) = approvals.next(), if !finished => {
+            Some((approval_id, approved, result)) = approvals.next() => {
                 match result {
                     Ok(_) => {
                         chat.pending.remove(&approval_id);
@@ -476,13 +547,6 @@ async fn run_turn(
             }
             _ = ticks.tick() => {
                 let presented = chat.present_next_block();
-                if finished && chat.presented == Some(chat.entries.len()) {
-                    chat.presented = None;
-                    chat.busy = false;
-                    chat.status = None;
-                    draw(screen, chat, settings)?;
-                    return Ok(false);
-                }
                 if dirty || presented || chat.transcript.animating() {
                     draw(screen, chat, settings)?;
                     dirty = false;
@@ -495,12 +559,23 @@ async fn run_turn(
                             continue;
                         }
                         TerminalEvent::Key(key) => key,
+                        TerminalEvent::Paste(text) if chat.review.is_none() => {
+                            chat.editor.insert(&terminal_text(&text.replace("\r\n", "\n")));
+                            continue;
+                        }
                         _ => continue,
                     };
                     if key.kind == KeyEventKind::Release { continue; }
-                    if is_exit(key) { return Ok(true); }
+                    if is_exit(key) {
+                        while let Ok(update) = rx.try_recv() {
+                            chat.update(update, show_users);
+                        }
+                        return Ok(true);
+                    }
                     if chat.navigation(key) { continue; }
-                    if key.kind == KeyEventKind::Press && approvals.is_empty() {
+                    let reviewing = chat.review.is_some()
+                        || (key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('r'));
+                    if reviewing && key.kind == KeyEventKind::Press && approvals.is_empty() {
                         if let ReviewAction::Decide { approval_id, approved } = chat.review_key(key) {
                             if let (Some(thread), Some(turn_id), Some(approval)) =
                                 (chat.thread, chat.turn.clone(), chat.pending.get(&approval_id))
@@ -518,11 +593,62 @@ async fn run_turn(
                                 });
                             }
                         }
+                    } else if !reviewing && !(key.code == KeyCode::Enter && key.modifiers.is_empty()) {
+                        chat.editor.key(key);
                     }
                 }
             }
         }
+    };
+    chat.review = None;
+    chat.presented = None;
+    chat.busy = false;
+    chat.status = None;
+    match result {
+        Ok((report, _)) if report.status.terminal() => {
+            chat.stop_tool_spinners();
+            chat.pending.clear();
+            chat.turn = None;
+            if let Some(error) = report.error {
+                chat.notice("Turn", &error);
+            }
+        }
+        Ok((report, progress)) => {
+            if let Some(error) = report.error {
+                chat.notice("Turn", &error);
+            }
+            chat.notice(
+                "Resume",
+                &format!(
+                    "Use /resume to keep following this turn, or open {}.",
+                    client.dashboard(report.thread_id)
+                ),
+            );
+            chat.resume = Some((
+                client.thread(report.thread_id),
+                report.turn_id,
+                progress,
+                show_users,
+            ));
+        }
+        Err(error) => {
+            if matches!(turn::http_status(&error), Some(400..=407 | 409..=499)) {
+                chat.submitting = false;
+            }
+            chat.notice("Error", &format!("{error:#}"));
+            if let Some(thread) = chat.thread.filter(|_| chat.submitting) {
+                chat.notice(
+                    "Turn",
+                    &format!(
+                        "Loop has not acknowledged the submission. Check {} before sending again.",
+                        client.dashboard(thread)
+                    ),
+                );
+            }
+        }
     }
+    draw(screen, chat, settings)?;
+    Ok(false)
 }
 
 fn slash_command(settings: &mut Settings, chat: &mut Chat, line: &str) -> Result<bool> {
@@ -530,13 +656,14 @@ fn slash_command(settings: &mut Settings, chat: &mut Chat, line: &str) -> Result
     let value = value.trim();
     match (Command::parse(command), value) {
         (Some(Command::Exit), "") => return Ok(true),
-        (Some(Command::Help), "") => chat.notice("Chat commands", "/model MODEL  ·  /harness default|codex|pi  ·  /endpoint NAME|clear  ·  /settings  ·  /exit\n\nType / for command completions. Use Up and Down to cycle, Tab to complete, or Enter to complete and run.\n\nScroll with the mouse wheel or PgUp/PgDn. Press Ctrl+End to follow live output. Click a tool call to show or hide its details."),
+        (Some(Command::Help), "") => chat.notice("Chat commands", "/model MODEL  ·  /harness default|codex|pi  ·  /endpoint NAME|clear  ·  /settings  ·  /resume  ·  /exit\n\nType / for command completions. Use Up and Down to cycle, Tab to complete, or Enter to complete and run.\n\nScroll with the mouse wheel or PgUp/PgDn. Press Ctrl+End to follow live output. Click a tool call to show or hide its details."),
         (Some(Command::Settings), "") => chat.notice("Settings", &format!("Harness {} · Model {} · Endpoint {}",
             settings.harness.wire().unwrap_or("default"),
             settings.model.as_deref().unwrap_or("unset"),
             settings.endpoint.as_deref().unwrap_or("unset"))),
         (Some(Command::Harness), value) => {
             settings.harness = Harness::from_str(value, true).map_err(anyhow::Error::msg)?;
+            chat.unsupported_harness = None;
             chat.refresh_model_suggestions(settings.harness);
         }
         (Some(Command::Model), "clear") => settings.model = None,
@@ -670,6 +797,9 @@ struct Chat {
     default_model: Option<ModelChoice>,
     thread: Option<Uuid>,
     turn: Option<String>,
+    submitting: bool,
+    resume: Option<(ThreadRef, String, turn::Progress, bool)>,
+    unsupported_harness: Option<String>,
     entries: Vec<Entry>,
     tools: HashMap<String, usize>,
     presented: Option<usize>,
@@ -706,6 +836,9 @@ impl Chat {
             default_model: None,
             thread: None,
             turn: None,
+            submitting: false,
+            resume: None,
+            unsupported_harness: None,
             entries: Vec::new(),
             tools: HashMap::new(),
             presented: None,
@@ -748,17 +881,19 @@ impl Chat {
         });
     }
 
-    fn update(&mut self, update: Update, resumed: bool) {
+    fn update(&mut self, update: Update, show_users: bool) {
         match update {
             Update::Opened(thread) => {
                 self.thread = Some(thread.id);
                 self.status = Some("Sending…");
             }
+            Update::Submitting => self.submitting = true,
             Update::Accepted(turn) => {
+                self.submitting = false;
                 self.turn = Some(turn);
                 self.status = Some("Loop is working…");
             }
-            Update::Event(event) => self.apply_event(&event, true, resumed),
+            Update::Event(event) => self.apply_event(&event, true, show_users),
             Update::SettingsError(error) => self.notice("Settings", &format!("{error:#}")),
         }
     }

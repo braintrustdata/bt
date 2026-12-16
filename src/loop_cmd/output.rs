@@ -74,8 +74,21 @@ pub(super) fn history(history: &History, project: &str, structured: bool) -> Res
     print_with_pager(&output).map_err(Into::into)
 }
 
-pub(super) fn accepted(thread: Uuid, turn: &str, structured: bool) {
-    if !structured && !is_quiet() {
+pub(super) fn accepted(
+    thread: Uuid,
+    turn: &str,
+    dashboard: &str,
+    structured: bool,
+    print_json: bool,
+) {
+    if print_json {
+        eprintln!(
+            "{}",
+            serde_json::json!({
+                "event": "accepted", "thread_id": thread, "turn_id": turn, "dashboard_url": dashboard,
+            })
+        );
+    } else if !structured && !is_quiet() {
         eprintln!("Loop turn {} in thread {thread}", terminal_text(turn));
     }
 }

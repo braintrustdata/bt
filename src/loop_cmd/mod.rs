@@ -11,7 +11,6 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use clap::{Args, FromArgMatches, Subcommand, ValueEnum};
-use serde_json::json;
 use uuid::Uuid;
 
 use crate::args::BaseArgs;
@@ -23,7 +22,6 @@ use self::output::History;
 use self::runtime::{
     Agent, EventQuery, Runtime, Selection, Submission, SubmitTurn, ThreadRef, UserMessage,
 };
-use self::trace::TraceParentState;
 
 pub(crate) use self::turn::TurnFailure;
 
@@ -86,6 +84,10 @@ struct ChatArgs {
     #[arg(long)]
     thread: Option<Uuid>,
 
+    /// Reattach to this exact accepted turn, including a turn still in the queue
+    #[arg(long, requires = "thread")]
+    turn: Option<Uuid>,
+
     #[command(flatten)]
     settings: Settings,
 
@@ -111,6 +113,18 @@ struct SendArgs {
     #[arg(long, conflicts_with = "thread")]
     thread_name: Option<String>,
 
+    /// Report the accepted thread and turn as a JSON event on stderr
+    #[arg(long)]
+    print_accepted: bool,
+
+    /// Exit when a turn needs human approval. The turn remains open in Loop
+    #[arg(long)]
+    fail_on_approval: bool,
+
+    /// Reuse this key with the same thread to retry a submission safely
+    #[arg(long, requires = "thread", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    idempotency_key: Option<String>,
+
     #[command(flatten)]
     settings: Settings,
 
@@ -120,7 +134,7 @@ struct SendArgs {
 
 #[derive(Debug, Args)]
 struct WaitOptions {
-    /// Stop waiting after this duration. The remote turn can continue running
+    /// Limit the wait after acceptance or reattachment. The remote turn can continue running
     #[arg(long, value_parser = parse_timeout)]
     timeout: Option<Duration>,
 }
@@ -303,9 +317,7 @@ impl ProjectLoop {
                 },
             )
             .await?;
-        let next_cursor = (page.events.len() >= limit as usize)
-            .then_some(page.cursor)
-            .flatten();
+        let next_cursor = page.cursor;
         let messages = page.events.iter().rev().flat_map(turn::messages).collect();
         Ok(History {
             thread_id: id,
@@ -315,7 +327,7 @@ impl ProjectLoop {
     }
 
     async fn send(&self, args: SendArgs, message: &str) -> Result<()> {
-        let mut trace = TraceParentState::new(args.settings.trace_parent.as_deref())?;
+        let parent = trace::resolve(&self.ctx, args.settings.trace_parent.as_deref()).await?;
         let settings = args.settings.selection()?;
         let id = match args.thread {
             Some(id) => id,
@@ -327,16 +339,33 @@ impl ProjectLoop {
             }
         };
         let thread = self.thread(id);
-        let submission = self.submit(thread, message, settings, &mut trace).await?;
+        let dashboard = self.dashboard(thread.id);
+        let submission = tokio::select! {
+            result = self.submit(thread, message, settings, parent.as_deref(), args.idempotency_key.as_deref()) => {
+                result.with_context(|| format!("Open the thread in Loop to check the submission: {dashboard}"))?
+            }
+            result = tokio::signal::ctrl_c() => {
+                result.context("listen for interruption")?;
+                bail!("Interrupted before Loop acknowledged the submission. Check {dashboard}");
+            }
+        };
         let thread = self.thread(submission.thread.id);
         let dashboard = self.dashboard(thread.id);
-        output::accepted(thread.id, &submission.turn.id, self.structured);
+        output::accepted(
+            thread.id,
+            &submission.turn.id,
+            &dashboard,
+            self.structured,
+            args.print_accepted,
+        );
+        let mut progress = turn::Progress::default();
         let report = turn::wait(
             &self.runtime,
             &thread,
             &submission.turn.id,
             args.wait.timeout,
-            turn::Progress::default(),
+            args.fail_on_approval,
+            &mut progress,
             |event| {
                 if event.custom_kind() == Some("agent_runtime.approval_requested") {
                     eprintln!("Loop is waiting for human review. Open {dashboard}");
@@ -344,9 +373,6 @@ impl ProjectLoop {
             },
         )
         .await;
-        if report.status.terminal() {
-            trace.update_turn_end(&self.ctx.client).await;
-        }
         output::result(report, dashboard, self.structured)
     }
 
@@ -364,32 +390,23 @@ impl ProjectLoop {
         thread: ThreadRef,
         message: &str,
         settings: Selection<'_>,
-        trace: &mut TraceParentState,
+        parent: Option<&str>,
+        idempotency_key: Option<&str>,
     ) -> Result<Submission> {
-        let input = [UserMessage {
-            role: "user",
-            content: message,
-        }];
-        let trace_input = [json!(&input[0])];
-        let parent = trace.parent_for_turn(&self.ctx, &trace_input).await?;
-        let submission = self
-            .runtime
+        self.runtime
             .submit(
                 &thread,
                 &SubmitTurn {
-                    input,
+                    input: [UserMessage {
+                        role: "user",
+                        content: message,
+                    }],
                     settings,
-                    parent: parent.as_deref(),
+                    parent,
                     origin_channel: "api",
+                    idempotency_key,
                 },
             )
-            .await;
-        match submission {
-            Ok(submission) => Ok(submission),
-            Err(error) => {
-                trace.update_turn_end(&self.ctx.client).await;
-                Err(error.context(format!("Loop thread {}", thread.id)))
-            }
-        }
+            .await
     }
 }
