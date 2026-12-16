@@ -7,7 +7,7 @@ use ratatui::{
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use super::Chat;
+use super::state::Chat;
 use crate::loop_cmd::output::terminal_text;
 
 const BRAINTRUST_MARK: [&str; 3] = [" ⣤⣿⣷⢰⣿⣧⡄ ", " ⣉⣿⠶⠰⢾⣏⡁ ", " ⠛⣿⡿⠸⣿⡟⠃ "];
@@ -336,7 +336,7 @@ mod tests {
     use ratatui::{backend::TestBackend, Terminal};
     use serde_json::json;
 
-    use crate::loop_cmd::chat::{Entry, ReviewAction};
+    use crate::loop_cmd::chat::state::{Entry, ReviewAction};
     use crate::loop_cmd::runtime::Event;
 
     fn draw_chat(chat: &mut Chat, width: u16, height: u16) -> String {

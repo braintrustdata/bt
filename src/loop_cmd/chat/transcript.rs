@@ -8,7 +8,9 @@ use ratatui::{
 };
 
 use super::markdown::RenderedLine;
-use super::{render, Entry, Role, ToolState};
+use super::render;
+use super::state::{Entry, Role};
+use super::tool::ToolState;
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
