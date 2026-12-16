@@ -447,6 +447,8 @@ jobs:
           BT_UPDATE_CHANNEL=stable \
           BT_VERSION_STRING="${{ needs.plan.outputs.release-version }}" \
           dist build ${{ needs.plan.outputs.tag-flag }} --output-format=json --artifacts=global > dist-manifest.json
+          # cargo-dist can leave blank lines, which sha256sum --strict rejects.
+          sed -i '/^$/d' target/distrib/sha256.sum
           echo "dist ran successfully"
           echo "paths<<EOF" >> "$GITHUB_OUTPUT"
           dist print-upload-files-from-manifest --manifest dist-manifest.json >> "$GITHUB_OUTPUT"
