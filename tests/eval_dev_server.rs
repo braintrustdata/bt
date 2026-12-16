@@ -661,6 +661,75 @@ fn eval_dev_server_registers_javascript_experiment_details() {
     let _ = stderr.join();
 }
 
+#[test]
+fn eval_dev_server_rejects_experiment_details_for_go_runners() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let fixture_dir = tempfile::tempdir().expect("fixture directory");
+    std::fs::write(fixture_dir.path().join("main.go"), "package main\n").unwrap();
+    let (mock_auth_port, _mock_handle) = start_mock_auth_server();
+    let dev_port = free_port();
+    let mut child = common::TestChild(
+        Command::new(bt_binary_path(&root))
+            .args([
+                "eval",
+                "--dev",
+                "--dev-port",
+                &dev_port.to_string(),
+                "--language",
+                "go",
+                "--runner",
+            ])
+            .arg(bt_binary_path(&root))
+            .arg("main.go")
+            .current_dir(fixture_dir.path())
+            .env(
+                "BRAINTRUST_APP_URL",
+                format!("http://127.0.0.1:{mock_auth_port}"),
+            )
+            .env("BRAINTRUST_API_KEY", "test-key")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn Go dev server"),
+    );
+    let output = Arc::new(Mutex::new(String::new()));
+    let stdout = spawn_output_collector(child.stdout.take().unwrap(), Arc::clone(&output));
+    let stderr = spawn_output_collector(child.stderr.take().unwrap(), Arc::clone(&output));
+    wait_for_output(
+        &mut child,
+        &output,
+        "Starting eval dev server",
+        Duration::from_secs(60),
+    );
+    thread::sleep(Duration::from_millis(500));
+    for field in ["metadata", "tags", "repo_info"] {
+        let mut body = serde_json::json!({"name":"test-eval", "data":{"data":[]}});
+        body[field] = if field == "tags" {
+            serde_json::json!([])
+        } else {
+            serde_json::json!({})
+        };
+        let (status, response) = curl_post_with_status(
+            &format!("http://127.0.0.1:{dev_port}/eval"),
+            &[
+                ("x-bt-auth-token", "test-key"),
+                ("x-bt-org-name", "test-org"),
+                ("Content-Type", "application/json"),
+            ],
+            &body.to_string(),
+        );
+        assert_eq!(status, 400, "{response}");
+        assert!(
+            response.contains("not yet supported by Go eval runners"),
+            "{response}"
+        );
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = stdout.join();
+    let _ = stderr.join();
+}
+
 struct StreamingEvalResult {
     events: Vec<SseEvent>,
     marker_existed_at_done: bool,

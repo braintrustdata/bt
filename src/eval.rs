@@ -1859,6 +1859,16 @@ async fn dev_server_eval(
         }
     };
     let mut extra_env = make_dev_mode_env(&auth, &state, "eval");
+    if language == EvalLanguage::Go
+        && (eval_request.metadata.is_some()
+            || eval_request.tags.is_some()
+            || eval_request.repo_info.is_some())
+    {
+        return json_error_response(
+            actix_web::http::StatusCode::BAD_REQUEST,
+            "metadata, tags, and repo_info are not yet supported by Go eval runners",
+        );
+    }
     let request_file = match prepare_dev_request(&eval_request, language, &mut extra_env).await {
         Ok(file) => file,
         Err(err) => {
