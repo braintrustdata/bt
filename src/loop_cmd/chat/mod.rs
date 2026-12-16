@@ -71,7 +71,7 @@ async fn run_chat(
     let mut discovery_error = None;
     let mut resume = None;
     if let Some(thread) = thread {
-        let (page, model, harness) = tokio::join!(
+        let (page, saved) = tokio::join!(
             client.runtime.events(
                 &thread,
                 EventQuery {
@@ -81,26 +81,22 @@ async fn run_chat(
                     latest_first: true,
                 }
             ),
-            client.runtime.thread_config(&thread, "thread_model_config"),
-            client
-                .runtime
-                .thread_config(&thread, "agent_runtime.thread_harness"),
+            client.runtime.thread_settings(&thread),
         );
-        if let Some(model) = model? {
-            if model["action"].as_str() == Some("set") && args.settings.model.is_none() {
-                args.settings.model = model["model"].as_str().map(str::to_owned);
+        let saved = saved?;
+        if let Some(model) = saved.model {
+            if args.settings.model.is_none() {
+                args.settings.model = model.model;
                 if args.settings.endpoint.is_none() {
-                    args.settings.endpoint = model["endpoint_name"].as_str().map(str::to_owned);
+                    args.settings.endpoint = model.endpoint_name;
                 }
             }
         }
-        if let Some(harness) = harness? {
+        if let Some(harness) = saved.harness {
             if args.settings.harness.is_none() {
-                if let Some(harness) = harness["harness"].as_str() {
-                    match Harness::from_str(harness, true) {
-                        Ok(harness) => args.settings.harness = Some(harness),
-                        Err(_) => chat.unsupported_harness = Some(terminal_text(harness)),
-                    }
+                match Harness::from_str(&harness, true) {
+                    Ok(harness) => args.settings.harness = Some(harness),
+                    Err(_) => chat.unsupported_harness = Some(terminal_text(&harness)),
                 }
             }
         }

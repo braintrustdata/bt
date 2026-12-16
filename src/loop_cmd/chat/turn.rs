@@ -109,7 +109,11 @@ pub(super) async fn run_turn(
                     }
                 };
                 if *save_settings {
-                    match client.runtime.save_thread_config(&thread, selection).await {
+                    match client
+                        .runtime
+                        .save_thread_settings(&thread, selection)
+                        .await
+                    {
                         Ok(()) => *save_settings = false,
                         Err(error) => {
                             let _ = tx.send(Update::SettingsError(error));

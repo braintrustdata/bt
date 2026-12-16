@@ -8,6 +8,8 @@ use uuid::Uuid;
 use crate::http::{ApiClient, ApiRoutes};
 
 const AGENT_SLUG: &str = "loop-chat";
+const THREAD_MODEL_EVENT: &str = "thread_model_config";
+const THREAD_HARNESS_EVENT: &str = "agent_runtime.thread_harness";
 const MAX_SSE_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
 pub(super) struct Runtime {
@@ -122,11 +124,22 @@ impl Runtime {
         self.api.get(url).await.context("read Loop thread events")
     }
 
-    pub(super) async fn thread_config(
-        &self,
-        thread: &ThreadRef,
-        event_type: &str,
-    ) -> Result<Option<Value>> {
+    pub(super) async fn thread_settings(&self, thread: &ThreadRef) -> Result<SavedThreadSettings> {
+        let (model, harness) = tokio::join!(
+            self.thread_config(thread, THREAD_MODEL_EVENT),
+            self.thread_config(thread, THREAD_HARNESS_EVENT),
+        );
+        let model = model?
+            .filter(|payload| payload["action"].as_str() == Some("set"))
+            .map(|payload| SavedModelSettings {
+                model: payload["model"].as_str().map(str::to_owned),
+                endpoint_name: payload["endpoint_name"].as_str().map(str::to_owned),
+            });
+        let harness = harness?.and_then(|payload| payload["harness"].as_str().map(str::to_owned));
+        Ok(SavedThreadSettings { model, harness })
+    }
+
+    async fn thread_config(&self, thread: &ThreadRef, event_type: &str) -> Result<Option<Value>> {
         let mut url = self.thread_endpoint(thread, &["event"])?;
         url.query_pairs_mut()
             .append_pair("direction", "desc")
@@ -148,16 +161,16 @@ impl Runtime {
             .and_then(|event| event.data.get("payload").cloned()))
     }
 
-    pub(super) async fn save_thread_config(
+    pub(super) async fn save_thread_settings(
         &self,
         thread: &ThreadRef,
         selection: Selection<'_>,
     ) -> Result<()> {
         let url = self.thread_endpoint(thread, &["event"])?;
         let _: Value = self.api.post(url, &json!({"data": [
-            {"type": "custom", "event_type": "agent_runtime.thread_harness",
+            {"type": "custom", "event_type": THREAD_HARNESS_EVENT,
                 "payload": {"harness": selection.harness.unwrap_or("codex")}},
-            {"type": "custom", "event_type": "thread_model_config",
+            {"type": "custom", "event_type": THREAD_MODEL_EVENT,
                 "payload": {"action": "set", "model": selection.model, "endpoint_name": selection.endpoint_name}},
         ]})).await.context("save Loop thread settings")?;
         Ok(())
@@ -249,8 +262,8 @@ impl Runtime {
 
 fn event_type_alias(kind: &str) -> &str {
     match kind {
-        "conversation_model_config" => "thread_model_config",
-        "agent_runtime.conversation_harness" => "agent_runtime.thread_harness",
+        "conversation_model_config" => THREAD_MODEL_EVENT,
+        "agent_runtime.conversation_harness" => THREAD_HARNESS_EVENT,
         kind => kind,
     }
 }
@@ -282,6 +295,16 @@ pub(super) struct ThreadRef {
 pub(super) struct ThreadPage {
     pub threads: Vec<Thread>,
     pub next_cursor: Option<String>,
+}
+
+pub(super) struct SavedThreadSettings {
+    pub model: Option<SavedModelSettings>,
+    pub harness: Option<String>,
+}
+
+pub(super) struct SavedModelSettings {
+    pub model: Option<String>,
+    pub endpoint_name: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
