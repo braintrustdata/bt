@@ -137,6 +137,12 @@ struct EvalRequest {
     scores: Option<Vec<EvalScore>>,
     #[serde(default)]
     experiment_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    metadata: Option<serde_json::Map<String, Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tags: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    repo_info: Option<serde_json::Map<String, Value>>,
     #[serde(default)]
     project_id: Option<String>,
     #[serde(default)]
@@ -1853,6 +1859,16 @@ async fn dev_server_eval(
         }
     };
     let mut extra_env = make_dev_mode_env(&auth, &state, "eval");
+    if language == EvalLanguage::Go
+        && (eval_request.metadata.is_some()
+            || eval_request.tags.is_some()
+            || eval_request.repo_info.is_some())
+    {
+        return json_error_response(
+            actix_web::http::StatusCode::BAD_REQUEST,
+            "metadata, tags, and repo_info are not yet supported by Go eval runners",
+        );
+    }
     let request_file = match prepare_dev_request(&eval_request, language, &mut extra_env).await {
         Ok(file) => file,
         Err(err) => {
@@ -4126,6 +4142,29 @@ mod tests {
 
         let forwarded = serde_json::to_value(&request).expect("eval request should serialize");
         assert_eq!(forwarded["trial_count"], json!(3));
+    }
+
+    #[test]
+    fn eval_request_forwards_experiment_fields_without_changing_omitted_fields() {
+        let body = json!({
+            "name": "test-eval",
+            "data": {"data": []},
+            "metadata": {"nested": {"run": 1}},
+            "tags": [],
+            "repo_info": {"branch": "test-branch", "dirty": true}
+        });
+        let request: EvalRequest = serde_json::from_value(body.clone()).unwrap();
+        let forwarded = serde_json::to_value(request).unwrap();
+        for key in ["metadata", "tags", "repo_info"] {
+            assert_eq!(forwarded[key], body[key]);
+        }
+
+        let request: EvalRequest =
+            serde_json::from_value(json!({"name": "test-eval", "data": {"data": []}})).unwrap();
+        let forwarded = serde_json::to_value(request).unwrap();
+        for key in ["metadata", "tags", "repo_info"] {
+            assert!(forwarded.get(key).is_none());
+        }
     }
 
     #[test]

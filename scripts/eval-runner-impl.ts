@@ -110,6 +110,9 @@ type EvalRequest = {
   parameters?: Record<string, unknown>;
   parent?: unknown;
   experiment_name?: string;
+  metadata?: Record<string, unknown>;
+  tags?: string[];
+  repo_info?: Record<string, unknown>;
   project_id?: string;
   trial_count?: number | null;
   data:
@@ -2076,6 +2079,9 @@ async function runRequestedEval(config: RunnerConfig, runner: EvalRunner) {
         ? { experimentName: request.experiment_name }
         : {}),
       ...(request.project_id ? { projectId: request.project_id } : {}),
+      ...(request.metadata != null ? { metadata: request.metadata } : {}),
+      ...(request.tags != null ? { tags: request.tags } : {}),
+      ...(request.repo_info != null ? { repoInfo: request.repo_info } : {}),
       ...(request.trial_count ? { trialCount: request.trial_count } : {}),
       ...(state !== undefined && state !== null ? { state } : {}),
     };

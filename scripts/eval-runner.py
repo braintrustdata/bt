@@ -28,6 +28,7 @@ try:
         set_thread_pool_max_workers,
     )
     from braintrust.logger import Dataset, init as init_logger_experiment, parent_context, _internal_get_global_state
+    from braintrust.git_fields import RepoInfo
     from braintrust.parameters import parameters_to_json_schema, validate_parameters
 
     try:
@@ -759,6 +760,7 @@ def _init_experiment_for_eval(evaluator):
         experiment=evaluator.experiment_name,
         description=evaluator.description,
         metadata=evaluator.metadata,
+        **({"tags": evaluator.tags} if getattr(evaluator, "tags", None) is not None else {}),
         is_public=evaluator.is_public,
         update=evaluator.update,
         base_experiment=base_experiment_name,
@@ -1188,6 +1190,12 @@ async def run_requested_eval(
             evaluator.project_id = request["project_id"]
         if request.get("trial_count") is not None:
             evaluator.trial_count = request["trial_count"]
+        if request.get("metadata") is not None:
+            evaluator.metadata = request["metadata"]
+        if request.get("tags") is not None:
+            evaluator.tags = request["tags"]
+        if request.get("repo_info") is not None:
+            evaluator.repo_info = RepoInfo(**request["repo_info"])
 
         request_parameters = request.get("parameters")
         if evaluator.parameters is not None:
