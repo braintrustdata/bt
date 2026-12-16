@@ -92,7 +92,7 @@ async fn run_chat(
     let mut use_default = thread.is_none() && args.settings.model.is_none();
     let mut save_settings = thread.is_some()
         && (args.settings.model.is_some()
-            || args.settings.harness != Harness::Default
+            || args.settings.harness.is_some()
             || args.settings.endpoint.is_some());
     let mut discovery = JoinSet::new();
     discovery.spawn(models::discover(client.ctx.client.clone(), routes));
@@ -123,10 +123,10 @@ async fn run_chat(
             }
         }
         if let Some(harness) = harness? {
-            if args.settings.harness == Harness::Default {
+            if args.settings.harness.is_none() {
                 if let Some(harness) = harness["harness"].as_str() {
                     match Harness::from_str(harness, true) {
-                        Ok(harness) => args.settings.harness = harness,
+                        Ok(harness) => args.settings.harness = Some(harness),
                         Err(_) => chat.unsupported_harness = Some(terminal_text(harness)),
                     }
                 }
@@ -359,7 +359,7 @@ fn apply_discovery(
 }
 
 fn choose_default(chat: &Chat, settings: &mut Settings) {
-    if settings.harness != Harness::Pi {
+    if settings.harness != Some(Harness::Pi) {
         let default = match &settings.endpoint {
             Some(endpoint) => chat
                 .model_choices
@@ -658,24 +658,24 @@ fn slash_command(settings: &mut Settings, chat: &mut Chat, line: &str) -> Result
         (Some(Command::Exit), "") => return Ok(true),
         (Some(Command::Help), "") => chat.notice("Chat commands", "/model MODEL  ·  /harness default|codex|pi  ·  /endpoint NAME|clear  ·  /settings  ·  /resume  ·  /exit\n\nType / for command completions. Use Up and Down to cycle, Tab to complete, or Enter to complete and run.\n\nScroll with the mouse wheel or PgUp/PgDn. Press Ctrl+End to follow live output. Click a tool call to show or hide its details."),
         (Some(Command::Settings), "") => chat.notice("Settings", &format!("Harness {} · Model {} · Endpoint {}",
-            settings.harness.wire().unwrap_or("default"),
+            settings.harness.and_then(Harness::wire).unwrap_or("default"),
             settings.model.as_deref().unwrap_or("unset"),
             settings.endpoint.as_deref().unwrap_or("unset"))),
         (Some(Command::Harness), value) => {
-            settings.harness = Harness::from_str(value, true).map_err(anyhow::Error::msg)?;
+            settings.harness = Some(Harness::from_str(value, true).map_err(anyhow::Error::msg)?);
             chat.unsupported_harness = None;
             chat.refresh_model_suggestions(settings.harness);
         }
         (Some(Command::Model), "clear") => settings.model = None,
         (Some(Command::Model), value) if !value.is_empty() => {
             settings.model = Some(value.to_owned());
-            let mut choices = chat.model_choices.iter().filter(|choice| settings.harness != Harness::Pi && choice.model == value);
+            let mut choices = chat.model_choices.iter().filter(|choice| settings.harness != Some(Harness::Pi) && choice.model == value);
             if let Some(first) = choices.next() {
                 let choice = if first.endpoint == settings.endpoint { first } else {
                     choices.find(|choice| choice.endpoint == settings.endpoint).unwrap_or(first)
                 };
                 settings.endpoint.clone_from(&choice.endpoint);
-            } else if settings.harness != Harness::Pi && value.starts_with("braintrust/") {
+            } else if settings.harness != Some(Harness::Pi) && value.starts_with("braintrust/") {
                 settings.endpoint = None;
             }
         }
@@ -820,11 +820,11 @@ enum ReviewAction {
 }
 
 impl Chat {
-    fn refresh_model_suggestions(&mut self, harness: Harness) {
+    fn refresh_model_suggestions(&mut self, harness: Option<Harness>) {
         self.editor.set_models(
             self.model_choices
                 .iter()
-                .filter(|_| harness != Harness::Pi)
+                .filter(|_| harness != Some(Harness::Pi))
                 .map(|choice| choice.model.clone()),
         );
     }

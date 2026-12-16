@@ -666,7 +666,7 @@ mod tests {
 
         let mut chat = Chat::new("test-project".into());
         let mut settings = Settings {
-            harness: Harness::Pi,
+            harness: Some(Harness::Pi),
             model: None,
             endpoint: None,
             trace_parent: None,

@@ -150,14 +150,9 @@ fn parse_timeout(value: &str) -> Result<Duration, String> {
 
 #[derive(Debug, Args)]
 struct Settings {
-    /// Choose a runtime harness
-    #[arg(
-        long,
-        env = "BRAINTRUST_LOOP_HARNESS",
-        value_enum,
-        default_value = "default"
-    )]
-    harness: Harness,
+    /// Choose a runtime harness. Chat uses the saved harness if omitted
+    #[arg(long, env = "BRAINTRUST_LOOP_HARNESS", value_enum)]
+    harness: Option<Harness>,
 
     /// Loop model ID, as configured in Braintrust
     #[arg(long, env = "BRAINTRUST_LOOP_MODEL")]
@@ -181,16 +176,15 @@ impl Settings {
             bail!("a configured endpoint cannot be used with a Braintrust built-in model");
         }
         Ok(Selection {
-            harness: self.harness.wire(),
+            harness: self.harness.and_then(Harness::wire),
             model,
             endpoint_name,
         })
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Harness {
-    #[default]
     Default,
     Codex,
     Pi,
