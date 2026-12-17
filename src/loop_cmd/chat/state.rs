@@ -155,18 +155,22 @@ impl Chat {
         if active {
             self.turn = Some(turn_id.to_owned());
         }
+        // Keep the snapshot's history boundary when it already shows the
+        // selected turn. Otherwise restore all the events fetched for it.
+        let after_snapshot = history
+            .iter()
+            .filter(|event| event.turn_id.as_deref() == Some(turn_id))
+            .find_map(|snapshot| turn_events.iter().position(|event| event.id == snapshot.id))
+            .map_or(0, |index| index + 1);
+        let mut recovered = turn_events[after_snapshot..].iter().peekable();
+        // The runtime uses event IDs as chronological cursors.
         for event in history.iter().rev() {
+            while let Some(earlier) = recovered.next_if(|earlier| earlier.id < event.id) {
+                self.show_event(earlier, false);
+            }
             self.show_event(event, false);
         }
-
-        // The latest event for this turn already appears in the transcript snapshot.
-        let latest = history
-            .iter()
-            .find(|event| event.turn_id.as_deref() == Some(turn_id));
-        let after_snapshot = latest
-            .and_then(|latest| turn_events.iter().position(|event| event.id == latest.id))
-            .map_or(turn_events.len(), |index| index + 1);
-        for event in &turn_events[after_snapshot..] {
+        for event in recovered {
             self.show_event(event, false);
         }
         if active {

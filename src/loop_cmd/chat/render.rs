@@ -633,7 +633,7 @@ mod tests {
                     "messages": [{"role": "assistant", "content": content}]}),
             )
         };
-        let snapshot = message("in-snapshot", "Original answer");
+        let snapshot = message("event-5", "Original answer");
         let events = [
             approval("decided"),
             event(
@@ -644,7 +644,7 @@ mod tests {
             ),
             approval("waiting"),
             snapshot.clone(),
-            message("after-snapshot", "New answer"),
+            message("event-6", "New answer"),
         ];
         chat.restore_history(&[snapshot], "turn", &events, true);
         chat.busy = true;
@@ -656,6 +656,33 @@ mod tests {
         assert_eq!(chat.turn.as_deref(), Some("turn"));
         assert!(chat.pending.contains_key("waiting"));
         assert!(!chat.pending.contains_key("decided"));
+    }
+
+    #[test]
+    fn reopening_displays_fetched_turn_events_outside_the_snapshot() {
+        let mut chat = Chat::new("test-project".into());
+        let message = |id: &str, turn: &str, content: &str| Event {
+            id: id.into(),
+            turn_id: Some(turn.into()),
+            session_id: Some("session".into()),
+            data: json!({"type": "messages",
+                "messages": [{"role": "assistant", "content": content}]}),
+        };
+        let snapshot = message("event-2", "other-turn", "Snapshot answer");
+        let events = [
+            message("event-1", "turn", "Recovered earlier answer"),
+            message("event-3", "turn", "Recovered later answer"),
+        ];
+        chat.restore_history(&[snapshot], "turn", &events, true);
+        let view = draw_chat(&mut chat, 80, 30);
+        let earlier = view
+            .find("Recovered earlier answer")
+            .expect("older recovered reply is visible");
+        let snapshot = view.find("Snapshot answer").unwrap();
+        let later = view
+            .find("Recovered later answer")
+            .expect("newer recovered reply is visible");
+        assert!(earlier < snapshot && snapshot < later);
     }
 
     #[test]
