@@ -5,8 +5,14 @@ use serde::Deserialize;
 use std::time::Duration;
 use tokio::time::{sleep, timeout_at, Instant};
 
-use super::{OAuthErrorResponse, OAuthTokenResponse};
+use super::OAuthTokenResponse;
 use crate::http::{build_http_client_from_builder, DEFAULT_HTTP_TIMEOUT};
+
+#[derive(Deserialize)]
+struct OAuthErrorResponse {
+    error: Option<String>,
+    error_description: Option<String>,
+}
 
 #[derive(Deserialize)]
 struct DeviceAuthorization {
