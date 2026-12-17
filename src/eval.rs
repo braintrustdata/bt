@@ -1967,7 +1967,7 @@ async fn dev_server_eval(
     let mut errors: Vec<(String, Option<u16>)> = Vec::new();
     let output = match drive_eval_runner(spawned.process, ConsolePolicy::Forward, |event| {
         match update_legacy_go_request_error(event, go_request_file) {
-            EvalEvent::Summary(current) => summary = Some(current),
+            EvalEvent::Summary(current) => summary = Some(*current),
             EvalEvent::Console { stream, message } => {
                 log_dev_runner_console(&request_id, &stream, &message);
             }
@@ -3219,7 +3219,7 @@ fn materialize_runner_script(cache_dir: &Path, file_name: &str, source: &str) ->
 enum EvalEvent {
     Processing(ProcessingEventData),
     Start(ExperimentStart),
-    Summary(ExperimentSummary),
+    Summary(Box<ExperimentSummary>),
     Progress(SseProgressEventData),
     Dependencies {
         files: Vec<String>,
@@ -3270,6 +3270,9 @@ struct ExperimentSummary {
     project_url: Option<String>,
     experiment_url: Option<String>,
     comparison_experiment_name: Option<String>,
+    // This runner payload is forwarded to machine-readable output without interpretation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    comparison: Option<Value>,
     scores: HashMap<String, ScoreSummary>,
     metrics: Option<HashMap<String, MetricSummary>>,
     #[serde(default)]
@@ -3365,7 +3368,7 @@ fn handle_sse_event(event: Option<String>, data: String, tx: &mpsc::UnboundedSen
             }
         }
         "summary" => {
-            if let Ok(summary) = serde_json::from_str::<ExperimentSummary>(&data) {
+            if let Ok(summary) = serde_json::from_str::<Box<ExperimentSummary>>(&data) {
                 let _ = tx.send(EvalEvent::Summary(summary));
             }
         }
@@ -3486,7 +3489,7 @@ impl EvalUi {
                 }
             }
             EvalEvent::Summary(summary) => {
-                let summary = enrich_experiment_summary(summary, self.profile.as_deref());
+                let summary = enrich_experiment_summary(*summary, self.profile.as_deref());
                 if self.jsonl {
                     if let Ok(line) = serde_json::to_string(&summary) {
                         println!("{line}");
@@ -6012,8 +6015,55 @@ mod tests {
                 assert_eq!(factuality.improvements, 0);
                 assert_eq!(factuality.regressions, 0);
                 assert!(factuality.diff.is_none());
+                let line =
+                    serde_json::to_string(&enrich_experiment_summary(*summary, None)).unwrap();
+                let output: Value = serde_json::from_str(&line).unwrap();
+                assert!(output.get("comparison").is_none());
             }
             other => panic!("unexpected event: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn summary_jsonl_preserves_comparison_payload() {
+        for comparison in [
+            serde_json::json!({
+                "status": "skipped",
+                "reason": "Score summarization was disabled",
+            }),
+            serde_json::json!({
+                "status": "success",
+                "scores": {
+                    "accuracy": {
+                        "name": "accuracy",
+                        "score": 0.9,
+                        "diff": 0.1,
+                        "improvements": 1,
+                        "regressions": 0,
+                        "_longest_score_name": 8,
+                    },
+                },
+                "metrics": {},
+            }),
+        ] {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let input = serde_json::json!({
+                "projectName": "test-project",
+                "experimentName": "test-experiment",
+                "scores": comparison.get("scores").cloned().unwrap_or_else(|| serde_json::json!({})),
+                "metrics": {},
+                "comparison": comparison,
+            });
+            handle_sse_event(Some("summary".to_string()), input.to_string(), &tx);
+
+            let EvalEvent::Summary(summary) =
+                rx.try_recv().expect("summary event should be emitted")
+            else {
+                panic!("expected summary event");
+            };
+            let line = serde_json::to_string(&enrich_experiment_summary(*summary, None)).unwrap();
+            let output: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(output.get("comparison"), Some(&comparison));
         }
     }
 
@@ -6061,6 +6111,7 @@ mod tests {
             project_url: None,
             experiment_url: None,
             comparison_experiment_name: None,
+            comparison: None,
             scores: HashMap::new(),
             metrics: None,
             run_mode: Some("first".to_string()),
@@ -6089,6 +6140,7 @@ mod tests {
                     .to_string(),
             ),
             comparison_experiment_name: Some("baseline".to_string()),
+            comparison: None,
             scores: HashMap::new(),
             metrics: None,
             run_mode: None,
@@ -6131,6 +6183,7 @@ mod tests {
             project_url: None,
             experiment_url: None,
             comparison_experiment_name: None,
+            comparison: None,
             scores: HashMap::new(),
             metrics: Some(metrics),
             run_mode: None,
@@ -6158,6 +6211,7 @@ mod tests {
             project_url: None,
             experiment_url: None,
             comparison_experiment_name: Some("baseline".to_string()),
+            comparison: None,
             scores: HashMap::new(),
             metrics: None,
             run_mode: None,
@@ -6188,6 +6242,7 @@ mod tests {
             project_url: None,
             experiment_url: None,
             comparison_experiment_name: Some("baseline".to_string()),
+            comparison: None,
             scores: HashMap::new(),
             metrics: None,
             run_mode: None,
