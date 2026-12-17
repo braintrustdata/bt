@@ -603,7 +603,7 @@ dependencies = [
 [[package]]
 name = "braintrust-api-client"
 version = "0.1.0-alpha.2"
-source = "git+https://github.com/braintrustdata/braintrust-sdk-rust?rev=1cdc3816101d277a8e37f0dc8be13229cc683421#1cdc3816101d277a8e37f0dc8be13229cc683421"
+source = "git+https://github.com/braintrustdata/braintrust-sdk-rust?rev=33d53d98f338ce56eb5ac2f2e31c78b533f85c96#33d53d98f338ce56eb5ac2f2e31c78b533f85c96"
 dependencies = [
  "anyhow",
  "backoff",
@@ -629,7 +629,7 @@ dependencies = [
 [[package]]
 name = "braintrust-api-client"
 version = "0.1.0-alpha.2"
-source = "git+https://github.com/braintrustdata/braintrust-sdk-rust?rev=33d53d98f338ce56eb5ac2f2e31c78b533f85c96#33d53d98f338ce56eb5ac2f2e31c78b533f85c96"
+source = "git+https://github.com/braintrustdata/braintrust-sdk-rust?rev=e971102099d45733616f250aa2d84954bec1cdc2#e971102099d45733616f250aa2d84954bec1cdc2"
 dependencies = [
  "anyhow",
  "backoff",
@@ -655,7 +655,7 @@ dependencies = [
 [[package]]
 name = "braintrust-sdk-rust"
 version = "0.1.0-alpha.2"
-source = "git+https://github.com/braintrustdata/braintrust-sdk-rust?rev=1cdc3816101d277a8e37f0dc8be13229cc683421#1cdc3816101d277a8e37f0dc8be13229cc683421"
+source = "git+https://github.com/braintrustdata/braintrust-sdk-rust?rev=33d53d98f338ce56eb5ac2f2e31c78b533f85c96#33d53d98f338ce56eb5ac2f2e31c78b533f85c96"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -663,7 +663,7 @@ dependencies = [
  "base64 0.23.1",
  "blocking",
  "bon",
- "braintrust-api-client 0.1.0-alpha.2 (git+https://github.com/braintrustdata/braintrust-sdk-rust?rev=1cdc3816101d277a8e37f0dc8be13229cc683421)",
+ "braintrust-api-client 0.1.0-alpha.2 (git+https://github.com/braintrustdata/braintrust-sdk-rust?rev=33d53d98f338ce56eb5ac2f2e31c78b533f85c96)",
  "bytes",
  "chrono",
  "futures",
@@ -684,7 +684,7 @@ dependencies = [
 [[package]]
 name = "braintrust-sdk-rust"
 version = "0.1.0-alpha.2"
-source = "git+https://github.com/braintrustdata/braintrust-sdk-rust?rev=33d53d98f338ce56eb5ac2f2e31c78b533f85c96#33d53d98f338ce56eb5ac2f2e31c78b533f85c96"
+source = "git+https://github.com/braintrustdata/braintrust-sdk-rust?rev=e971102099d45733616f250aa2d84954bec1cdc2#e971102099d45733616f250aa2d84954bec1cdc2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -692,7 +692,7 @@ dependencies = [
  "base64 0.23.1",
  "blocking",
  "bon",
- "braintrust-api-client 0.1.0-alpha.2 (git+https://github.com/braintrustdata/braintrust-sdk-rust?rev=33d53d98f338ce56eb5ac2f2e31c78b533f85c96)",
+ "braintrust-api-client 0.1.0-alpha.2 (git+https://github.com/braintrustdata/braintrust-sdk-rust?rev=e971102099d45733616f250aa2d84954bec1cdc2)",
  "bytes",
  "chrono",
  "futures",
@@ -817,12 +817,12 @@ dependencies = [
 [[package]]
 name = "bt-daemon"
 version = "0.1.0"
-source = "git+https://github.com/braintrustdata/braintrust-coding-agent-plugins?rev=60d55f40aa5e2840948c150944c8a17e0d8d5a01#60d55f40aa5e2840948c150944c8a17e0d8d5a01"
+source = "git+https://github.com/braintrustdata/braintrust-coding-agent-plugins?rev=47eeed0f814088a5eee4c5cdaf6b5c13898585cc#47eeed0f814088a5eee4c5cdaf6b5c13898585cc"
 dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.22.1",
- "braintrust-sdk-rust 0.1.0-alpha.2 (git+https://github.com/braintrustdata/braintrust-sdk-rust?rev=1cdc3816101d277a8e37f0dc8be13229cc683421)",
+ "braintrust-sdk-rust 0.1.0-alpha.2 (git+https://github.com/braintrustdata/braintrust-sdk-rust?rev=e971102099d45733616f250aa2d84954bec1cdc2)",
  "chrono",
  "clap",
  "file-rotate",
