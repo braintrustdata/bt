@@ -250,11 +250,7 @@ pub async fn insert_functions(
     functions: &[Value],
 ) -> Result<InsertFunctionsResult> {
     let body = insert_functions_body(functions);
-    let response = client
-        .insert_functions(&braintrust_sdk_rust::api::backend::resource_definition(
-            &body,
-        )?)
-        .await?;
+    let response = client.insert_functions_json(&body).await?;
     let ignored_entries = response.ignored_count.or_else(|| {
         (response.functions.len() == functions.len()).then(|| {
             response
