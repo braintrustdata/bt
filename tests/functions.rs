@@ -1852,6 +1852,22 @@ const manifest = {
         function_type: "tool",
         preview: "function handler() { return 1; }",
         location: { type: "function", index: 0 }
+      },
+      {
+        kind: "function_event",
+        project_id: "00000000-0000-4000-8000-000000000001",
+        event: {
+          name: "mock-prompt",
+          slug: "mock-prompt",
+          function_data: { type: "prompt" },
+          prompt_data: {
+            tool_functions: [{
+              type: "slug",
+              project_id: "00000000-0000-4000-8000-000000000001",
+              slug: index === 0 ? "mock-tool" : `mock-tool-${index}`
+            }]
+          }
+        }
       }
     ]
   }))
@@ -1940,7 +1956,7 @@ exit 24
         .lock()
         .expect("inserted functions lock")
         .clone();
-    assert_eq!(inserted.len(), 1, "exactly one function should be inserted");
+    assert_eq!(inserted.len(), 2, "the tool and prompt should be inserted");
     let first = inserted[0].as_object().expect("inserted function object");
     assert_eq!(
         first.get("project_id").and_then(Value::as_str),
@@ -1968,6 +1984,26 @@ exit 24
     assert_eq!(
         data.get("preview").and_then(Value::as_str),
         Some("function handler() { return 1; }")
+    );
+    let prompt = &inserted[1];
+    assert_eq!(prompt["slug"], "mock-prompt");
+    assert_eq!(prompt["function_data"]["type"], "prompt");
+    assert_eq!(
+        prompt["prompt_data"]["tool_functions"],
+        serde_json::json!([{
+            "type": "slug",
+            "project_id": first["project_id"],
+            "slug": first["slug"],
+        }])
+    );
+    let requests = state.requests.lock().expect("requests lock");
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.as_str() == "/insert-functions")
+            .count(),
+        1,
+        "the tool and prompt should be sent in the same request"
     );
 
     let uploaded = state

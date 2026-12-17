@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::{
     error::user_error,
-    http::{ApiClient, BtqlResponse},
+    http::{ApiClient, BtqlResponse, HttpError},
 };
 
 fn escape_sql(s: &str) -> String {
@@ -155,8 +155,6 @@ pub async fn invoke_function(
 }
 
 #[cfg(test)]
-use crate::http::HttpError;
-#[cfg(test)]
 fn is_provider_auth_response(error: &HttpError) -> bool {
     braintrust_sdk_rust::api::backend::extensions::is_provider_auth_response(error)
 }
@@ -250,11 +248,23 @@ pub async fn insert_functions(
     functions: &[Value],
 ) -> Result<InsertFunctionsResult> {
     let body = insert_functions_body(functions);
-    let response = client
-        .insert_functions(&braintrust_sdk_rust::api::backend::resource_definition(
-            &body,
-        )?)
-        .await?;
+    // Bundles can reference tools by slug until the server assigns function IDs.
+    // The SDK's typed request only accepts references to saved tools.
+    let response: braintrust_sdk_rust::api::backend::extensions::InsertFunctionsResponse =
+        match client.post("/insert-functions", &body).await {
+            Ok(response) => response,
+            Err(error) => {
+                let Some(http_error) = error
+                    .downcast_ref::<HttpError>()
+                    .filter(|error| error.status == reqwest::StatusCode::UNPROCESSABLE_ENTITY)
+                else {
+                    return Err(error);
+                };
+                let report = serde_json::from_str(&http_error.body)
+                    .context("failed to parse function validation report")?;
+                return Err(FunctionValidationError::new(report).into());
+            }
+        };
     let ignored_entries = response.ignored_count.or_else(|| {
         (response.functions.len() == functions.len()).then(|| {
             response

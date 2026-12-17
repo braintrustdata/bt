@@ -6,6 +6,7 @@ pub use braintrust_sdk_rust::api::backend::{
     BtqlResponse, OperationOptions, ResponseParseError, RetryReason,
 };
 use reqwest::ClientBuilder;
+use serde::{de::DeserializeOwned, Serialize};
 use std::time::Duration;
 pub const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 pub const BT_USER_AGENT: &str = concat!("bt-cli/", env!("CARGO_PKG_VERSION"));
@@ -51,11 +52,46 @@ impl ApiClient {
     pub fn with_options(&self, options: OperationOptions) -> Self {
         Self(self.0.with_options(options))
     }
+
+    /// Post JSON to a backend endpoint that needs a request shape the SDK does not expose.
+    pub async fn post<T: DeserializeOwned>(&self, path: &str, body: &impl Serialize) -> Result<T> {
+        use braintrust_sdk_rust::api::{ApiError, Error};
+
+        let http = build_http_client(DEFAULT_HTTP_TIMEOUT)?;
+        let request = http
+            .post(self.url(path))
+            .bearer_auth(self.api_key())
+            .json(body);
+        let request = request.build().context("failed to build API request")?;
+        let bytes = self
+            .run(|| async {
+                let request = request
+                    .try_clone()
+                    .expect("JSON request body can be cloned");
+                let response = http.execute(request).await?;
+                let status = response.status();
+                if status.is_success() {
+                    return Ok(response.bytes().await?);
+                }
+                let headers = response.headers().clone();
+                let raw_body = response.bytes().await?.to_vec();
+                Err(Error::<()>::Api(ApiError {
+                    status: status.as_u16(),
+                    headers,
+                    body: String::from_utf8_lossy(&raw_body).into_owned(),
+                    raw_body,
+                    typed: None,
+                    parse_error: None,
+                }))
+            })
+            .await?;
+        serde_json::from_slice(&bytes)
+            .with_context(|| format!("failed to parse response from POST {path}"))
+    }
 }
 
 pub use braintrust_sdk_rust::api::backend::{
     api_error, build_api_client, put_signed_url, put_signed_url_with_headers,
 };
 
-#[cfg(test)]
 pub use braintrust_sdk_rust::api::backend::HttpError;
