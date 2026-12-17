@@ -661,11 +661,24 @@ fn eval_dev_server_registers_javascript_experiment_details() {
     let _ = stderr.join();
 }
 
+#[cfg(unix)]
 #[test]
-fn eval_dev_server_rejects_experiment_details_for_go_runners() {
+fn eval_dev_server_forwards_experiment_details_to_go_runners() {
+    use std::os::unix::fs::PermissionsExt;
+
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let fixture_dir = tempfile::tempdir().expect("fixture directory");
     std::fs::write(fixture_dir.path().join("main.go"), "package main\n").unwrap();
+    let forwarded_request_path = fixture_dir.path().join("forwarded-request.json");
+    let runner = fixture_dir.path().join("runner.sh");
+    std::fs::write(
+        &runner,
+        "#!/bin/sh\nif [ -n \"$BT_EVAL_DEV_REQUEST_FILE\" ]; then\n  cat \"$BT_EVAL_DEV_REQUEST_FILE\" > forwarded-request.json\nelse\n  printf '%s' \"$BT_EVAL_DEV_REQUEST_JSON\" > forwarded-request.json\nfi\n",
+    )
+    .unwrap();
+    let mut permissions = std::fs::metadata(&runner).unwrap().permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&runner, permissions).unwrap();
     let (mock_auth_port, _mock_handle) = start_mock_auth_server();
     let dev_port = free_port();
     let mut child = common::TestChild(
@@ -678,9 +691,9 @@ fn eval_dev_server_rejects_experiment_details_for_go_runners() {
                 "--language",
                 "go",
                 "--runner",
+                "./runner.sh",
+                "main.go",
             ])
-            .arg(bt_binary_path(&root))
-            .arg("main.go")
             .current_dir(fixture_dir.path())
             .env(
                 "BRAINTRUST_APP_URL",
@@ -702,27 +715,29 @@ fn eval_dev_server_rejects_experiment_details_for_go_runners() {
         Duration::from_secs(60),
     );
     thread::sleep(Duration::from_millis(500));
+    let body = serde_json::json!({
+        "name": "test-eval",
+        "data": {"data": []},
+        "metadata": {"environment": "test", "nested": {"run": 1}},
+        "tags": ["test-tag"],
+        "repo_info": {"branch": "test-branch", "commit": "fake-commit", "dirty": true}
+    });
+    let (status, response) = curl_post_with_status(
+        &format!("http://127.0.0.1:{dev_port}/eval"),
+        &[
+            ("x-bt-auth-token", "test-key"),
+            ("x-bt-org-name", "test-org"),
+            ("Content-Type", "application/json"),
+        ],
+        &body.to_string(),
+    );
+    assert_ne!(status, 400, "{response}");
+    let forwarded_request: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&forwarded_request_path).expect("runner should get the request"),
+    )
+    .expect("forwarded request should be JSON");
     for field in ["metadata", "tags", "repo_info"] {
-        let mut body = serde_json::json!({"name":"test-eval", "data":{"data":[]}});
-        body[field] = if field == "tags" {
-            serde_json::json!([])
-        } else {
-            serde_json::json!({})
-        };
-        let (status, response) = curl_post_with_status(
-            &format!("http://127.0.0.1:{dev_port}/eval"),
-            &[
-                ("x-bt-auth-token", "test-key"),
-                ("x-bt-org-name", "test-org"),
-                ("Content-Type", "application/json"),
-            ],
-            &body.to_string(),
-        );
-        assert_eq!(status, 400, "{response}");
-        assert!(
-            response.contains("not yet supported by Go eval runners"),
-            "{response}"
-        );
+        assert_eq!(forwarded_request[field], body[field], "{field}");
     }
     let _ = child.kill();
     let _ = child.wait();
