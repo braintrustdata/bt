@@ -1860,6 +1860,8 @@ const manifest = {
           name: "Mock prompt",
           slug: "mock-prompt",
           function_type: "llm",
+          function_data: { type: "prompt" },
+          metadata: { origin: "test" },
           prompt_data: {
             prompt: { type: "chat", messages: [] },
             tool_functions: [{ type: "slug", project_id: "00000000-0000-4000-8000-000000000001", slug: "mock-tool" }]
@@ -1958,6 +1960,7 @@ exit 24
         2,
         "the tool and prompt should be inserted together"
     );
+    assert_eq!(inserted[1]["metadata"]["origin"], "test");
     assert_eq!(
         inserted[1]["prompt_data"]["tool_functions"][0],
         serde_json::json!({
