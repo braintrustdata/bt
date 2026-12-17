@@ -320,6 +320,84 @@ fn ignored_count_from_function_results(raw: &Value, requests: &[Value]) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::LoginContext;
+    use actix_web::{web, App, HttpResponse, HttpServer};
+    use serde_json::json;
+    use std::net::TcpListener;
+
+    #[tokio::test]
+    async fn insert_functions_preserves_backend_validation_report() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock API");
+        let api_url = format!("http://{}", listener.local_addr().expect("mock address"));
+        let server = HttpServer::new(|| {
+            App::new().route(
+                "/insert-functions",
+                web::post().to(|| async {
+                    HttpResponse::UnprocessableEntity().json(json!({
+                        "valid": false,
+                        "results": [{
+                            "issues": [{
+                                "code": "parameter_out_of_range",
+                                "path": ["prompt_data", "options", "params", "temperature"],
+                                "message": "temperature must be between 0 and 2",
+                                "blocking": true,
+                                "suggestion": { "action": "set", "value": 2 }
+                            }]
+                        }]
+                    }))
+                }),
+            )
+        })
+        .workers(1)
+        .listen(listener)
+        .expect("start mock API")
+        .run();
+        let handle = server.handle();
+        tokio::spawn(server);
+
+        let client = ApiClient::new(&LoginContext {
+            api_key: "test-key".into(),
+            org_id: "test-org-id".into(),
+            org_name: "test-org".into(),
+            app_url: api_url.clone(),
+            api_url,
+            profile: None,
+        })
+        .expect("build API client");
+        let definition = json!({
+            "name": "Test scorer",
+            "slug": "test-scorer",
+            "project_id": "00000000-0000-4000-8000-000000000001",
+            "function_type": "scorer",
+            "function_data": { "type": "prompt" },
+            "prompt_data": { "options": { "params": { "temperature": 99 } } },
+        });
+        let result = insert_functions(&client, &[definition]).await;
+        handle.stop(false).await;
+
+        let validation = result
+            .expect_err("insert should be rejected")
+            .downcast::<FunctionValidationError>()
+            .expect("rejection should contain a typed validation report");
+        let report = validation.report;
+        assert!(!report.valid);
+        let [result] = report.results.as_slice() else {
+            panic!("expected one validation result");
+        };
+        let [issue] = result.issues.as_slice() else {
+            panic!("expected one validation issue");
+        };
+        assert_eq!(issue.code, "parameter_out_of_range");
+        assert_eq!(
+            issue.path,
+            ["prompt_data", "options", "params", "temperature"]
+        );
+        assert_eq!(issue.message, "temperature must be between 0 and 2");
+        assert!(issue.blocking);
+        let suggestion = issue.suggestion.as_ref().expect("validation suggestion");
+        assert_eq!(suggestion.action, "set");
+        assert_eq!(suggestion.value, Some(json!(2)));
+    }
 
     #[test]
     fn provider_auth_detection_requires_an_auth_status_and_provider_shape() {
