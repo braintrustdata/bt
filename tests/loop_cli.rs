@@ -23,6 +23,7 @@ enum Scenario {
     Canceled,
     Timeout,
     Rejected,
+    Models,
     ReplayedPage,
     BrokenWatch,
     MalformedWatch,
@@ -80,6 +81,21 @@ async fn serve(req: HttpRequest, bytes: web::Bytes, fixture: web::Data<Fixture>)
             "objects": [{"id": PROJECT, "name": "test-project", "org_id": ORG}]
         }));
     }
+    if matches!(fixture.scenario, Scenario::Models) {
+        match path {
+            "/api/actions/getUserContext" => {
+                return HttpResponse::Ok().json(json!({
+                    "orgs": {"test-org": {"can_use_built_in_models": true}}
+                }))
+            }
+            "/api/actions/queryPromptModels" => return HttpResponse::Ok().json(json!([])),
+            "/api/models/model_list.json" => {
+                return HttpResponse::Ok().json(json!({"braintrust/gpt-5.6-sol": {}}))
+            }
+            "/version" => return HttpResponse::Ok().json(json!({"ff_version": 0})),
+            _ => {}
+        }
+    }
     assert_eq!(
         req.headers().get("authorization").unwrap(),
         "Bearer test-api-key"
@@ -110,9 +126,14 @@ async fn serve(req: HttpRequest, bytes: web::Bytes, fixture: web::Data<Fixture>)
         };
     }
     if path == threads && method == "POST" {
+        let model = if matches!(fixture.scenario, Scenario::Models) {
+            "braintrust/gpt-5.6-sol"
+        } else {
+            "test-model"
+        };
         assert_eq!(
             data,
-            json!({"thread_name": "Smoke thread", "visibility": "owner", "model": "test-model"})
+            json!({"thread_name": "Smoke thread", "visibility": "owner", "model": model})
         );
         return HttpResponse::Ok()
             .json(json!({"agent": agent, "thread": thread(), "harness": "codex"}));
@@ -126,7 +147,9 @@ async fn serve(req: HttpRequest, bytes: web::Bytes, fixture: web::Data<Fixture>)
         }
         assert_eq!(data["origin_channel"], "api");
         assert_eq!(data["input"][0]["role"], "user");
-        assert_eq!(data["model"], "test-model");
+        if !matches!(fixture.scenario, Scenario::Models) {
+            assert_eq!(data["model"], "test-model");
+        }
         assert!(data.get("harness").is_none());
         if matches!(fixture.scenario, Scenario::TraceProject) {
             assert_eq!(data["parent"], format!("project_id:{PROJECT}"));
@@ -140,6 +163,12 @@ async fn serve(req: HttpRequest, bytes: web::Bytes, fixture: web::Data<Fixture>)
     }
     let end = event("event-3", json!({"type": "turn_ended"}));
     if path == format!("{thread_path}/event") && method == "GET" {
+        if matches!(fixture.scenario, Scenario::Models) && query.contains("event_type=") {
+            return page(vec![event(
+                "model",
+                json!({"type": "custom", "event_type": "thread_model_config", "payload": {"action":"set","model":"saved-model","endpoint_name":"saved-endpoint"}}),
+            )]);
+        }
         if query.contains("direction=desc") {
             return if query.contains("after=older") {
                 page(vec![message("oldest", "user", "Earlier question")])
@@ -233,7 +262,7 @@ async fn serve(req: HttpRequest, bytes: web::Bytes, fixture: web::Data<Fixture>)
             | Scenario::MalformedWatch
             | Scenario::OversizedWatch
             | Scenario::WatchDenied => page(vec![]),
-            Scenario::TraceProject => page(vec![end]),
+            Scenario::TraceProject | Scenario::Models => page(vec![end]),
             Scenario::Timeout | Scenario::Rejected => page(vec![]),
         };
     }
@@ -709,5 +738,34 @@ fn trace_project_is_passed_to_the_runtime_without_local_span_writes() {
         );
         assert_eq!(report["status"], "completed");
         assert_eq!(runner.request_count("POST", "/logs3"), 0);
+    });
+}
+
+#[test]
+fn model_listing_and_implicit_send_use_org_and_thread_defaults() {
+    with_fixture(Scenario::Models, |runner| {
+        let catalog = result(runner.run(&["models"], None), true);
+        assert_eq!(catalog["default"], catalog["choices"][0]);
+        assert_eq!(catalog["default"]["model"], "braintrust/gpt-5.6-sol");
+        for args in [
+            vec!["send", "--thread-name", "Smoke thread", "test"],
+            vec!["send", "--thread", THREAD, "test"],
+        ] {
+            let output = runner
+                .command(&args)
+                .env_remove("BRAINTRUST_LOOP_MODEL")
+                .output()
+                .unwrap();
+            assert_eq!(result(output, true)["status"], "completed");
+        }
+        let requests = runner.fixture.requests.lock().unwrap();
+        let turns: Vec<_> = requests
+            .iter()
+            .filter(|(method, url, _)| method == "POST" && url.ends_with("/turn"))
+            .map(|(_, _, body)| body)
+            .collect();
+        assert_eq!(turns[0]["model"], "braintrust/gpt-5.6-sol");
+        assert_eq!(turns[1]["model"], "saved-model");
+        assert_eq!(turns[1]["endpoint_name"], "saved-endpoint");
     });
 }

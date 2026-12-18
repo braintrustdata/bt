@@ -54,6 +54,8 @@ enum Command {
     List(PageArgs),
     /// Read recent messages from a thread
     View(ViewArgs),
+    /// List available Loop models and the organization default
+    Models,
     /// Send a message and wait for the turn to finish
     Send(send::Args),
 }
@@ -132,6 +134,35 @@ struct Settings {
 }
 
 impl Settings {
+    fn inherit_model(&mut self, saved: Option<runtime::SavedModelSettings>) {
+        if let Some(saved) = saved.filter(|_| self.model.is_none()) {
+            self.model = saved.model;
+            if self.endpoint.is_none() {
+                self.endpoint = saved.endpoint_name;
+            }
+        }
+    }
+
+    fn choose_default(
+        &mut self,
+        choices: &[models::ModelChoice],
+        default: Option<&models::ModelChoice>,
+    ) {
+        if self.model.is_some() || self.harness == Some(Harness::Pi) {
+            return;
+        }
+        let choice = match &self.endpoint {
+            Some(endpoint) => choices
+                .iter()
+                .find(|choice| choice.endpoint.as_ref() == Some(endpoint)),
+            None => default,
+        };
+        if let Some(choice) = choice {
+            self.model = Some(choice.model.clone());
+            self.endpoint.clone_from(&choice.endpoint);
+        }
+    }
+
     fn selection(&self) -> Result<Selection<'_>> {
         let model = self.model.as_deref().map(str::trim).filter(|model| !model.is_empty())
             .context("a Loop model is required. Use --model MODEL_ID or set BRAINTRUST_LOOP_MODEL. In chat, use /model MODEL_ID")?;
@@ -184,6 +215,13 @@ pub async fn run(mut base: BaseArgs, args: LoopArgs) -> Result<()> {
         Command::Send(args) => Some(args.prepare(&mut base)?),
         _ => None,
     };
+    if matches!(command, Command::Models) {
+        let login = crate::auth::login_read_only(&base).await?;
+        let client = crate::http::ApiClient::new(&login)?;
+        let routes = client.routes(base.login.custom_ca_pem.as_deref())?;
+        let discovery = models::discover(client, routes).await?;
+        return output::models(&discovery, base.json);
+    }
     let read_only = matches!(command, Command::List(_) | Command::View(_));
     let ctx = resolve_project_command_context_with_auth_mode(&base, read_only).await?;
     let routes = ctx.client.routes(base.login.custom_ca_pem.as_deref())?;
@@ -196,6 +234,7 @@ pub async fn run(mut base: BaseArgs, args: LoopArgs) -> Result<()> {
         structured: base.json,
     };
     match command {
+        Command::Models => unreachable!("models are listed before resolving the Loop agent"),
         Command::Chat(args) => chat::run(&client, routes, args).await,
         Command::List(args) => {
             let page = client
@@ -213,6 +252,7 @@ pub async fn run(mut base: BaseArgs, args: LoopArgs) -> Result<()> {
         Command::Send(args) => {
             send::run(
                 &client,
+                routes,
                 args,
                 message.as_deref().context("missing Loop message")?,
             )

@@ -16,6 +16,32 @@ pub(super) fn json(value: &impl Serialize) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn models(discovery: &super::models::ModelDiscovery, structured: bool) -> Result<()> {
+    if structured {
+        return json(discovery);
+    }
+    if discovery.choices.is_empty() {
+        return print_with_pager("No compatible Loop models found.\n").map_err(Into::into);
+    }
+    let mut table = styled_table();
+    table.set_header(vec![header("Model"), header("Endpoint"), header("Default")]);
+    for choice in &discovery.choices {
+        table.add_row([
+            terminal_text(&choice.model),
+            choice
+                .endpoint
+                .as_deref()
+                .map_or_else(|| "Built-in".into(), terminal_text),
+            if discovery.default.as_ref() == Some(choice) {
+                "Yes".into()
+            } else {
+                String::new()
+            },
+        ]);
+    }
+    print_with_pager(&format!("{table}\n")).map_err(Into::into)
+}
+
 pub(super) fn list(page: &ThreadPage, project: &str, structured: bool) -> Result<()> {
     if structured {
         return json(page);

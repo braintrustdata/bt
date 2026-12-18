@@ -61,7 +61,6 @@ async fn run_chat(
     chat: &mut Chat,
 ) -> Result<()> {
     let thread = args.thread.map(|id| client.thread(id));
-    let mut use_default = thread.is_none() && args.settings.model.is_none();
     let mut save_settings = thread.is_some()
         && (args.settings.model.is_some()
             || args.settings.harness.is_some()
@@ -84,14 +83,7 @@ async fn run_chat(
             client.runtime.thread_settings(&thread),
         );
         let saved = saved?;
-        if let Some(model) = saved.model {
-            if args.settings.model.is_none() {
-                args.settings.model = model.model;
-                if args.settings.endpoint.is_none() {
-                    args.settings.endpoint = model.endpoint_name;
-                }
-            }
-        }
+        args.settings.inherit_model(saved.model);
         if let Some(harness) = saved.harness {
             if args.settings.harness.is_none() {
                 match Harness::from_str(&harness, true) {
@@ -127,6 +119,7 @@ async fn run_chat(
     if let Some(harness) = &chat.unsupported_harness {
         chat.notice("Harness", &format!("This CLI does not recognize the saved harness {harness}. Use /harness to choose one before sending."));
     }
+    let mut use_default = args.settings.model.is_none();
     let (_guard, mut screen) = terminal::open()?;
     if let Some((thread, turn_id, progress)) = resume {
         let source = TurnSource::Resume {
@@ -326,19 +319,7 @@ fn apply_discovery(
 }
 
 fn choose_default(chat: &Chat, settings: &mut Settings) {
-    if settings.harness != Some(Harness::Pi) {
-        let default = match &settings.endpoint {
-            Some(endpoint) => chat
-                .model_choices
-                .iter()
-                .find(|choice| choice.endpoint.as_ref() == Some(endpoint)),
-            None => chat.default_model.as_ref(),
-        };
-        if let Some(default) = default {
-            settings.model = Some(default.model.clone());
-            settings.endpoint.clone_from(&default.endpoint);
-        }
-    }
+    settings.choose_default(&chat.model_choices, chat.default_model.as_ref());
 }
 
 async fn wait_for_discovery(

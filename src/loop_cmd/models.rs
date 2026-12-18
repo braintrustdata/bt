@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::http::{ApiClient, ApiRoutes};
@@ -20,12 +20,13 @@ const CODEX_MODELS: [(&str, u32); 9] = [
     ("gpt-6.2-astra", 129),
 ];
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(super) struct ModelChoice {
     pub model: String,
     pub endpoint: Option<String>,
 }
 
+#[derive(Serialize)]
 pub(super) struct ModelDiscovery {
     pub choices: Vec<ModelChoice>,
     pub default: Option<ModelChoice>,

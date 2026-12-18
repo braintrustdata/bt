@@ -439,15 +439,18 @@ Use `bt loop chat --project test-project` to chat in a project where Loop is ena
 
 ```bash
 bt loop list --project test-project
+bt loop models
 bt loop chat --project test-project --thread THREAD_ID --model MODEL_ID
 bt loop view THREAD_ID --project test-project
 ```
+
+Use `bt loop models --json` to see the compatible models, endpoints, and organization default. Chat and send use `--model` or `BRAINTRUST_LOOP_MODEL` when set, then the saved thread model, then the organization default.
 
 Scripts can send a prompt without a terminal. Omit `--thread` to create a private project thread. Use the `next_cursor` from a list or history page with `--cursor` to read another page.
 
 ```bash
 printf '%s\n' 'What changed in this project today?' |
-  bt loop send --message-file - --project test-project --model MODEL_ID --no-input --json
+  bt loop send --message-file - --project test-project --no-input --json
 ```
 
 After Loop accepts the message, `send --json` writes one result to stdout with `thread_id`, `turn_id`, `status`, and `answer`. Failed results also include `dashboard_url`. Only `completed` exits zero. The answer is the last nonempty assistant message. A completed tool-only turn has an empty answer.

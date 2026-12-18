@@ -5,9 +5,10 @@ use anyhow::{bail, Context, Result};
 use uuid::Uuid;
 
 use crate::args::BaseArgs;
+use crate::http::ApiRoutes;
 
 use super::events::{self, ApprovalEvent};
-use super::{output, trace, turn, ProjectLoop, Settings, WaitOptions};
+use super::{models, output, trace, turn, ProjectLoop, Settings, WaitOptions};
 
 #[derive(Debug, clap::Args)]
 pub(super) struct Args {
@@ -48,7 +49,9 @@ pub(super) struct Args {
 
 impl Args {
     pub(super) fn prepare(&self, base: &mut BaseArgs) -> Result<String> {
-        self.settings.selection()?;
+        if self.settings.model.is_some() {
+            self.settings.selection()?;
+        }
         base.no_input = true;
         crate::ui::set_no_input(true);
         self.read_message()
@@ -79,7 +82,32 @@ impl Args {
     }
 }
 
-pub(super) async fn run(client: &ProjectLoop, args: Args, message: &str) -> Result<()> {
+pub(super) async fn run(
+    client: &ProjectLoop,
+    routes: ApiRoutes,
+    mut args: Args,
+    message: &str,
+) -> Result<()> {
+    if args.settings.model.is_none() {
+        if let Some(id) = args.thread {
+            args.settings.inherit_model(
+                client
+                    .runtime
+                    .thread_settings(&client.thread(id))
+                    .await?
+                    .model,
+            );
+        }
+        if args.settings.model.is_none() && args.settings.harness != Some(super::Harness::Pi) {
+            let discovery = models::discover(client.ctx.client.clone(), routes)
+                .await
+                .context(
+                    "find the default Loop model. Use --model MODEL_ID to select one explicitly",
+                )?;
+            args.settings
+                .choose_default(&discovery.choices, discovery.default.as_ref());
+        }
+    }
     let parent = trace::resolve(&client.ctx, args.settings.trace_parent.as_deref()).await?;
     let settings = args.settings.selection()?;
     let id = match args.thread {
