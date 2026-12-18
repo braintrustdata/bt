@@ -722,10 +722,58 @@ mod tests {
         assert!(settings.model.is_none());
         chat.editor.insert("/model test");
         assert!(!draw_chat(&mut chat, 80, 20).contains("test-codex-model"));
-        slash_command(&mut settings, &mut chat, "/harness codex").unwrap();
+        let mut use_default = true;
+        slash_command(&mut settings, &mut chat, "/harness codex", &mut use_default).unwrap();
         assert!(draw_chat(&mut chat, 80, 20).contains("test-codex-model"));
         choose_default(&chat, &mut settings);
         assert_eq!(settings.model.as_deref(), Some("test-codex-model"));
+    }
+
+    #[test]
+    fn model_clear_restores_the_org_default_before_or_after_discovery() {
+        use crate::loop_cmd::chat::{apply_discovery, slash_command};
+        use crate::loop_cmd::models::{ModelChoice, ModelDiscovery};
+        use crate::loop_cmd::Settings;
+
+        let default = ModelChoice {
+            model: "braintrust/test-default".into(),
+            endpoint: None,
+        };
+        let mut chat = Chat::new("test-project".into());
+        let mut settings = Settings {
+            harness: None,
+            model: Some("explicit-model".into()),
+            endpoint: Some("explicit-endpoint".into()),
+            trace_parent: None,
+        };
+        let mut use_default = false;
+        slash_command(&mut settings, &mut chat, "/model clear", &mut use_default).unwrap();
+        assert!(use_default);
+        assert!(settings.model.is_none());
+        assert!(settings.endpoint.is_none());
+        assert!(apply_discovery(
+            Ok(Ok(ModelDiscovery {
+                choices: vec![default.clone()],
+                default: Some(default),
+            })),
+            &mut chat,
+            &mut settings,
+            use_default
+        )
+        .is_none());
+        assert_eq!(
+            settings.selection().unwrap().model,
+            "braintrust/test-default"
+        );
+
+        slash_command(&mut settings, &mut chat, "/model custom", &mut use_default).unwrap();
+        assert!(!use_default);
+        slash_command(&mut settings, &mut chat, "/model clear", &mut use_default).unwrap();
+        assert!(use_default);
+        assert_eq!(
+            settings.selection().unwrap().model,
+            "braintrust/test-default"
+        );
     }
 
     #[test]

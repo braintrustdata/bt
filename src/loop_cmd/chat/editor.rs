@@ -138,6 +138,7 @@ impl Editor {
                     if let Some(next) = self.history.get(index + 1) {
                         self.history_index = Some(index + 1);
                         self.input.clone_from(next);
+                        self.files.clear();
                     } else {
                         self.history_index = None;
                         self.input = std::mem::take(&mut self.draft);
@@ -330,6 +331,25 @@ mod tests {
         editor.cursor = mark.range.start + 4;
         editor.insert("x");
         assert!(editor.prompt().inline.is_empty());
+    }
+
+    #[test]
+    fn down_to_a_newer_history_entry_clears_attachment_marks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample.txt");
+        std::fs::write(&path, "fixture").unwrap();
+        let mut editor = Editor::default();
+        editor.add_history(&format!("Review @{}", path.display()));
+        editor.add_history("Short");
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        editor.key(key(KeyCode::Up));
+        editor.key(key(KeyCode::Up));
+        assert!(press(&mut editor, KeyCode::Tab));
+        assert_eq!(editor.prompt().inline.len(), 1);
+        editor.key(key(KeyCode::Down));
+        let prompt = editor.prompt();
+        assert_eq!(prompt.text, "Short");
+        assert!(!prompt.has_attachments());
     }
 
     #[test]

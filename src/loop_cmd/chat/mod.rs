@@ -204,16 +204,14 @@ async fn run_chat(client: &ProjectLoop, mut args: ChatArgs, chat: &mut Chat) -> 
                     }
                     if message.starts_with('/') {
                         chat.editor.clear();
-                        match slash_command(&mut args.settings, chat, &message) {
+                        match slash_command(&mut args.settings, chat, &message, &mut use_default) {
                             Ok(true) => return Ok(()),
                             Ok(false) => {
                                 if matches!(
                                     message.split_whitespace().next(),
                                     Some("/model" | "/endpoint" | "/harness")
                                 ) {
-                                    if message.starts_with("/model") {
-                                        use_default = false;
-                                    } else if use_default {
+                                    if use_default && !message.starts_with("/model") {
                                         args.settings.model = None;
                                         choose_default(chat, &mut args.settings);
                                     }
@@ -357,7 +355,12 @@ async fn wait_for_discovery(
     }
 }
 
-fn slash_command(settings: &mut Settings, chat: &mut Chat, line: &str) -> Result<bool> {
+fn slash_command(
+    settings: &mut Settings,
+    chat: &mut Chat,
+    line: &str,
+    use_default: &mut bool,
+) -> Result<bool> {
     let (command, value) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
     let value = value.trim();
     match (Command::parse(command), value) {
@@ -372,8 +375,14 @@ fn slash_command(settings: &mut Settings, chat: &mut Chat, line: &str) -> Result
             chat.unsupported_harness = None;
             chat.refresh_model_suggestions(settings.harness);
         }
-        (Some(Command::Model), "clear") => settings.model = None,
+        (Some(Command::Model), "clear") => {
+            settings.model = None;
+            settings.endpoint = None;
+            *use_default = true;
+            choose_default(chat, settings);
+        }
         (Some(Command::Model), value) if !value.is_empty() => {
+            *use_default = false;
             settings.model = Some(value.to_owned());
             let mut choices = chat.model_choices.iter().filter(|choice| settings.harness != Some(Harness::Pi) && choice.model == value);
             if let Some(first) = choices.next() {
