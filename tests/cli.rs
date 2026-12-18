@@ -44,10 +44,11 @@ fn clear_braintrust_auth_env(cmd: &mut Command) {
 /// Setup, managed run, and import resolve a Braintrust credential and org
 /// before writing a route, so those tests supply a synthetic one rather than
 /// depending on whatever auth the ambient environment happens to carry.
-/// An explicit local API URL keeps auth leases from querying a live app for
-/// the organization's data-plane URL.
+/// Auth leases always look up the organization (its ID is required for
+/// attachment uploads), even with an explicit API URL, so point the app URL at
+/// a local login endpoint instead of a live app.
 fn bt_trace_command(config_home: &Path, profile: &str, org: &str) -> Command {
-    write_auth_store(config_home, &[(profile, org)]);
+    write_trace_auth_store(config_home, &[(profile, org)]);
     write_profile_secrets(config_home, &[profile]);
     let mut cmd = bt_command();
     clear_braintrust_auth_env(&mut cmd);
@@ -58,14 +59,67 @@ fn bt_trace_command(config_home: &Path, profile: &str, org: &str) -> Command {
     cmd
 }
 
+/// Like [`write_auth_store`], but the profiles belong to the local
+/// [`trace_login_app_url`], as `bt login --app-url` would save them.
+fn write_trace_auth_store(config_home: &Path, profiles: &[(&str, &str)]) {
+    let auth_dir = config_home.join("bt");
+    fs::create_dir_all(&auth_dir).expect("create auth dir");
+    let profiles: serde_json::Map<String, serde_json::Value> = profiles
+        .iter()
+        .map(|(profile, org)| {
+            (
+                profile.to_string(),
+                serde_json::json!({
+                    "auth_kind": "api_key",
+                    "org_name": org,
+                    "app_url": trace_login_app_url(),
+                }),
+            )
+        })
+        .collect();
+    fs::write(
+        auth_dir.join("auth.json"),
+        serde_json::json!({ "profiles": profiles }).to_string(),
+    )
+    .expect("write auth store");
+}
+
 fn bt_trace_environment_command(config_home: &Path) -> Command {
     let mut cmd = bt_command();
     clear_braintrust_auth_env(&mut cmd);
     cmd.env("XDG_CONFIG_HOME", config_home)
         .env("BRAINTRUST_API_KEY", "test-api-key")
         .env("BRAINTRUST_API_URL", "http://127.0.0.1:1")
+        .env("BRAINTRUST_APP_URL", trace_login_app_url())
         .env("BRAINTRUST_ORG_NAME", "test-org");
     cmd
+}
+
+/// A local app URL whose `/api/apikey/login` lists every synthetic org the
+/// trace tests use. It serves any number of requests for the life of the test
+/// process, since setup, hooks, and the daemon each resolve auth leases.
+fn trace_login_app_url() -> &'static str {
+    use std::io::{Read as _, Write as _};
+    static URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    URL.get_or_init(|| {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind login server");
+        let address = listener.local_addr().expect("login server address");
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut request = [0_u8; 8192];
+                let _ = stream.read(&mut request);
+                let body = r#"{"org_info":[{"id":"00000000-0000-4000-8000-000000000101","name":"test-org"},{"id":"00000000-0000-4000-8000-000000000102","name":"environment-org"},{"id":"00000000-0000-4000-8000-000000000103","name":"acme"},{"id":"00000000-0000-4000-8000-000000000104","name":"work"}]}"#;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+            }
+        });
+        format!("http://{address}")
+    })
 }
 
 fn write_executable(path: &Path) {
@@ -1258,7 +1312,7 @@ fn trace_setup_adopts_the_configured_org_without_prompting() {
         r#"{"installed":[]}"#,
     );
     write_config_org(config_home.path(), "test-org");
-    write_auth_store(config_home.path(), &[("test-profile", "test-org")]);
+    write_trace_auth_store(config_home.path(), &[("test-profile", "test-org")]);
     write_profile_secrets(config_home.path(), &["test-profile"]);
 
     let mut cmd = bt_command();
@@ -1496,7 +1550,7 @@ fn trace_enable_persists_environment_auth_and_completes_setup() {
     let bin_dir = tempfile::tempdir().expect("bin tempdir");
     let state_dir = tempfile::tempdir().expect("state tempdir");
     let daemon_config = state_dir.path().join("daemon.json");
-    let (app_url, login_server) = serve_login_once();
+    let app_url = trace_login_app_url();
     write_agent_cli(
         &bin_dir.path().join("codex"),
         r#"{"marketplaces":[]}"#,
@@ -1515,7 +1569,7 @@ fn trace_enable_persists_environment_auth_and_completes_setup() {
         .args([
             "trace",
             "--app-url",
-            &app_url,
+            app_url,
             "enable",
             "codex",
             "--project",
@@ -1523,7 +1577,6 @@ fn trace_enable_persists_environment_auth_and_completes_setup() {
         ])
         .assert()
         .success();
-    login_server.join().expect("login server thread");
 
     let auth_store =
         fs::read_to_string(config_home.path().join("bt/auth.json")).expect("saved auth profile");
