@@ -327,10 +327,15 @@ pub(crate) struct OrgDataPlane {
 /// The per-organization URL is the only correct source for hybrid
 /// deployments, where the control plane and an organization's data plane are
 /// different instances.
+///
+/// `explicit_api_url` (`--api-url` / `BRAINTRUST_API_URL`) only decides where
+/// requests go. The organization lookup still runs, because the org ID it
+/// returns is needed for org-scoped requests such as attachment uploads.
 pub(crate) async fn resolve_org_data_plane(
     credential: &str,
     app_url: &str,
     org_name: Option<&str>,
+    explicit_api_url: Option<&str>,
 ) -> Result<OrgDataPlane> {
     let orgs = fetch_login_orgs(credential, app_url).await?;
     let selected = match org_name {
@@ -340,7 +345,7 @@ pub(crate) async fn resolve_org_data_plane(
         None => (orgs.len() == 1).then(|| &orgs[0]),
     };
     Ok(OrgDataPlane {
-        api_url: resolve_profile_api_url(None, selected, &orgs)?,
+        api_url: resolve_profile_api_url(explicit_api_url.map(str::to_string), selected, &orgs)?,
         org_id: selected.map(|org| org.id.clone()),
     })
 }
