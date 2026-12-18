@@ -195,6 +195,7 @@ Remove-Item -Recurse -Force (Join-Path $userProfile ".braintrust\auth") -ErrorAc
 | `bt switch`        | Switch org and project context                                      |
 | `bt status`        | Show current org and project context                                |
 | `bt eval`          | Run eval files                                                      |
+| `bt loop`          | Chat with Loop in a Braintrust project                              |
 | `bt trace`         | Trace coding-agent sessions                                         |
 | `bt sql`           | Run SQL queries against Braintrust                                  |
 | `bt view`          | View logs, traces, and spans                                        |
@@ -431,6 +432,36 @@ Useful flags:
 - `--target-project`, `--target-project-id`, `--target-org`, and `--target-dataset` override target fields on `run` and `push`.
 - `--max-concurrency <n>` controls transform concurrency.
 - `--name <name>` selects a pipeline when the file defines more than one.
+
+## `bt loop`
+
+Use `bt loop chat --project test-project` to chat in a project where Loop is enabled. Chat loads the default model for a new thread and the saved model when you reopen one. Use `--model` or `BRAINTRUST_LOOP_MODEL` to choose a different model. Specify `--endpoint` if the model uses a named provider endpoint. List threads and copy a thread ID to reopen a chat or read its messages.
+
+```bash
+bt loop list --project test-project
+bt loop models
+bt loop chat --project test-project --thread THREAD_ID --model MODEL_ID
+bt loop view THREAD_ID --project test-project
+```
+
+Use `bt loop models --json` to see the compatible models, endpoints, and organization default. Chat and send use `--model` or `BRAINTRUST_LOOP_MODEL` when set, then the saved thread model, then the organization default.
+
+Scripts can send a prompt without a terminal. Omit `--thread` to create a private project thread. Use the `next_cursor` from a list or history page with `--cursor` to read another page.
+
+```bash
+printf '%s\n' 'What changed in this project today?' |
+  bt loop send --message-file - --project test-project --no-input --json
+```
+
+Use `--attach PATH` with `send` to attach a file. Repeat it to attach multiple files. In chat, type `@` followed by a path and press Tab to complete a directory or select a file. Selected paths stay visible in the draft and upload when you send.
+
+After Loop accepts the message, `send --json` writes one result to stdout with `thread_id`, `turn_id`, `status`, and `answer`. Failed results also include `dashboard_url`. Only `completed` exits zero. The answer is the last nonempty assistant message. A completed tool-only turn has an empty answer.
+
+`--timeout` starts when Loop acknowledges the submission. It limits the local wait and leaves the remote turn running. Use `--print-accepted` to get a JSON event on stderr as soon as there is a turn ID, or use a caller-managed deadline to bound the whole process, including reading stdin. If an acknowledgment is lost, inspect the thread before submitting again. To make a retry safe, use the same `--thread`, `--idempotency-key`, and prompt on both attempts. The hosted runtime deduplicates submissions with the same key on that thread for the same user within its retention window.
+
+When Loop requests approval, `send` prints a dashboard link to stderr even with `--quiet`. It keeps waiting by default. Use `--fail-on-approval` to exit with `approval_required` and leave the decision to a human. In chat, use Ctrl+R to review an action. After a timeout, use `/resume` to keep following the current turn. To reopen an exact accepted turn, use `bt loop chat --thread THREAD_ID --turn TURN_ID`.
+
+`--trace-parent project_name:NAME` sends the trace to the named project. The runtime owns the trace, so its lifecycle follows the remote turn when the CLI detaches.
 
 ## `bt sql`
 
