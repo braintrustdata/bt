@@ -5,7 +5,8 @@ use serde::Deserialize;
 use std::time::Duration;
 use tokio::time::{sleep, timeout_at, Instant};
 
-use super::OAuthTokenResponse;
+use super::{normalized_app_url, OAuthTokenResponse};
+use crate::args::DEFAULT_APP_URL;
 use crate::http::{build_http_client_from_builder, DEFAULT_HTTP_TIMEOUT};
 
 #[derive(Deserialize)]
@@ -89,18 +90,33 @@ async fn request_authorization(
     let response = response
         .error_for_status()
         .context("device login request failed")?;
-    let device: DeviceAuthorization = response
+    let mut device: DeviceAuthorization = response
         .json()
         .await
         .context("invalid device login response")?;
-    let app = Url::parse(app_url).context("invalid Braintrust app URL")?;
-    if device.verification_uri_complete.origin() != app.origin() {
-        bail!("device login returned a verification URL outside the configured Braintrust app");
-    }
+    device.verification_uri_complete =
+        verification_url(app_url, &device.user_code, device.verification_uri_complete)?;
     if device.expires_in == 0 || device.interval == 0 || device.device_code.is_empty() {
         bail!("device login returned invalid expiration, interval, or device code");
     }
     Ok(Some(device))
+}
+
+fn verification_url(app_url: &str, user_code: &str, mut url: Url) -> Result<Url> {
+    let app = Url::parse(app_url).context("invalid Braintrust app URL")?;
+    if normalized_app_url(Some(app_url)) == DEFAULT_APP_URL
+        && !user_code.is_empty()
+        && user_code
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && url.as_str() == format!("https://braintrustdata.com/device/{user_code}")
+    {
+        url = app.join(url.path())?;
+    }
+    if url.origin() != app.origin() {
+        bail!("device login returned a verification URL outside the configured Braintrust app");
+    }
+    Ok(url)
 }
 
 async fn poll_authorization(
@@ -176,6 +192,36 @@ mod tests {
     use std::collections::{BTreeMap, VecDeque};
     use std::net::TcpListener;
     use std::sync::Mutex;
+
+    #[test]
+    fn opens_the_legacy_device_link_on_the_configured_braintrust_app() {
+        let link = Url::parse("https://braintrustdata.com/device/ABCD-2345").unwrap();
+        let app = DEFAULT_APP_URL;
+        assert_eq!(
+            verification_url(app, "ABCD-2345", link.clone())
+                .unwrap()
+                .as_str(),
+            "https://www.braintrust.dev/device/ABCD-2345"
+        );
+        assert!(
+            verification_url("https://private.example.com", "ABCD-2345", link.clone()).is_err()
+        );
+        assert!(verification_url(app, "WXYZ-6789", link).is_err());
+        assert!(verification_url(
+            app,
+            "ABCD-2345/extra",
+            Url::parse("https://braintrustdata.com/device/ABCD-2345/extra").unwrap(),
+        )
+        .is_err());
+        for invalid in [
+            "https://braintrustdata.com.example.com/device/ABCD-2345",
+            "http://braintrustdata.com/device/ABCD-2345",
+            "https://braintrustdata.com:8443/device/ABCD-2345",
+            "https://braintrustdata.com/device/ABCD-2345?next=elsewhere",
+        ] {
+            assert!(verification_url(app, "ABCD-2345", Url::parse(invalid).unwrap()).is_err());
+        }
+    }
 
     struct State {
         authorization: Mutex<(StatusCode, Value)>,
