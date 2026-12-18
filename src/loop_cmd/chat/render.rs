@@ -32,7 +32,12 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
         .checked_sub(1)
         .and_then(|index| suggestions.get(index))
         .map_or((chat.editor.input.as_str(), chat.editor.cursor), |item| {
-            (item.input.as_str(), item.input.len())
+            (
+                item.input.as_str(),
+                item.path.as_ref().map_or(item.input.len(), |path| {
+                    path.range.start + path.replacement.len()
+                }),
+            )
         });
     let mut compose = wrap_editor(input, usize::from(area.width - 6));
     let prefix = wrap_editor(&input[..cursor], usize::from(area.width - 6));
@@ -158,6 +163,8 @@ pub(super) fn draw(frame: &mut Frame<'_>, chat: &mut Chat, model: Option<&str>) 
     } else if let Some(status) = chat.status {
         footer_text.push(Span::styled(format!("{status}    "), secondary));
         "Wheel/PgUp/PgDn  scroll    Ctrl+C  detach and exit"
+    } else if suggestions.first().is_some_and(|item| item.path.is_some()) {
+        "↑/↓  choose    Tab  complete or attach    Esc  close"
     } else if !suggestions.is_empty() {
         "↑/↓  choose    Tab  complete    Enter  run    Esc  close"
     } else {

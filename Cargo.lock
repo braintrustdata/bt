@@ -723,6 +723,7 @@ dependencies = [
  "glob",
  "indicatif",
  "lingua",
+ "mime_guess",
  "oauth2",
  "open",
  "pathdiff",

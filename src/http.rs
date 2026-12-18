@@ -121,6 +121,48 @@ impl ApiRoutes {
             .await
     }
 
+    /// Upload to a signed object URL using only the headers in the upload slot.
+    pub(crate) async fn put_signed(
+        &self,
+        url: Url,
+        headers: &std::collections::HashMap<String, String>,
+        bytes: Vec<u8>,
+    ) -> Result<()> {
+        let is_azure = url
+            .host_str()
+            .is_some_and(|host| host.ends_with(".blob.core.windows.net"));
+        let mut request = self.http.put(url);
+        for (name, value) in headers {
+            request = request.header(name, value);
+        }
+        if is_azure {
+            request = request.header("x-ms-blob-type", "BlockBlob");
+        }
+        request
+            .timeout(self.timeout)
+            .body(bytes)
+            .send()
+            .await
+            .and_then(Response::error_for_status)
+            .map_err(reqwest::Error::without_url)
+            .context("upload signed attachment")?;
+        Ok(())
+    }
+
+    pub(crate) async fn post_no_content(&self, url: Url, body: &impl Serialize) -> Result<()> {
+        Self::checked(
+            self.http
+                .post(url)
+                .bearer_auth(&self.token)
+                .json(body)
+                .timeout(self.timeout)
+                .send()
+                .await?,
+        )
+        .await?;
+        Ok(())
+    }
+
     pub(crate) async fn event_stream(&self, url: Url) -> Result<Response> {
         let response = self
             .http

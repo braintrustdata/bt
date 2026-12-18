@@ -24,6 +24,7 @@ enum Scenario {
     Timeout,
     Rejected,
     Models,
+    Attachments,
     ReplayedPage,
     BrokenWatch,
     MalformedWatch,
@@ -96,6 +97,11 @@ async fn serve(req: HttpRequest, bytes: web::Bytes, fixture: web::Data<Fixture>)
             _ => {}
         }
     }
+    if path == "/attachment-object" && method == "PUT" {
+        assert!(req.headers().get("authorization").is_none());
+        assert_eq!(&bytes[..], b"attachment fixture");
+        return HttpResponse::Ok().finish();
+    }
     assert_eq!(
         req.headers().get("authorization").unwrap(),
         "Bearer test-api-key"
@@ -108,6 +114,20 @@ async fn serve(req: HttpRequest, bytes: web::Bytes, fixture: web::Data<Fixture>)
     let mut requests = fixture.requests.lock().expect("requests");
     requests.push((method.into(), req.uri().to_string(), data.clone()));
     fixture.observed.notify_all();
+    if matches!(fixture.scenario, Scenario::Attachments) {
+        if path == "/attachment" && method == "POST" {
+            assert_eq!(data["filename"], "sample.txt");
+            assert_eq!(data["content_type"], "text/plain");
+            assert_eq!(data["org_id"], ORG);
+            return HttpResponse::Ok()
+                .json(json!({"signedUrl": format!("{}/attachment-object", fixture.base_url)}));
+        }
+        if path == "/attachment/status" && method == "POST" {
+            assert_eq!(data["org_id"], ORG);
+            assert_eq!(data["status"]["upload_status"], "done");
+            return HttpResponse::NoContent().finish();
+        }
+    }
     let agent = json!({"id": AGENT, "name": "Loop", "slug": "loop-chat"});
     let threads = format!("/loop/runtime/agent/{AGENT}/thread");
     let thread_path = format!("{threads}/{THREAD}");
@@ -262,7 +282,7 @@ async fn serve(req: HttpRequest, bytes: web::Bytes, fixture: web::Data<Fixture>)
             | Scenario::MalformedWatch
             | Scenario::OversizedWatch
             | Scenario::WatchDenied => page(vec![]),
-            Scenario::TraceProject | Scenario::Models => page(vec![end]),
+            Scenario::TraceProject | Scenario::Models | Scenario::Attachments => page(vec![end]),
             Scenario::Timeout | Scenario::Rejected => page(vec![]),
         };
     }
@@ -767,5 +787,50 @@ fn model_listing_and_implicit_send_use_org_and_thread_defaults() {
         assert_eq!(turns[0]["model"], "braintrust/gpt-5.6-sol");
         assert_eq!(turns[1]["model"], "saved-model");
         assert_eq!(turns[1]["endpoint_name"], "saved-endpoint");
+    });
+}
+
+#[test]
+fn headless_send_uploads_files_before_submitting_a_structured_message() {
+    with_fixture(Scenario::Attachments, |runner| {
+        std::fs::write(
+            runner.config.path().join("sample.txt"),
+            "attachment fixture",
+        )
+        .unwrap();
+        let report = result(
+            runner.run(
+                &[
+                    "send",
+                    "--thread",
+                    THREAD,
+                    "--attach",
+                    "sample.txt",
+                    "Review this",
+                ],
+                None,
+            ),
+            true,
+        );
+        assert_eq!(report["status"], "completed");
+        let requests = runner.fixture.requests.lock().unwrap();
+        let upload = requests
+            .iter()
+            .find(|(_, url, _)| url == "/attachment")
+            .unwrap();
+        let status = requests
+            .iter()
+            .position(|(_, url, _)| url == "/attachment/status")
+            .unwrap();
+        let turn = requests
+            .iter()
+            .position(|(method, url, _)| method == "POST" && url.ends_with("/turn"))
+            .unwrap();
+        assert!(status < turn);
+        let content = &requests[turn].2["input"][0]["content"];
+        assert_eq!(content[0], json!({"type":"text","text":"Review this"}));
+        assert_eq!(content[1]["type"], "file");
+        assert_eq!(content[1]["data"]["type"], "braintrust_attachment");
+        assert_eq!(content[1]["data"]["key"], upload.2["key"]);
     });
 }

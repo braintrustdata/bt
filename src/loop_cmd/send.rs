@@ -5,8 +5,8 @@ use anyhow::{bail, Context, Result};
 use uuid::Uuid;
 
 use crate::args::BaseArgs;
-use crate::http::ApiRoutes;
 
+use super::attachments::Prompt;
 use super::events::{self, ApprovalEvent};
 use super::{models, output, trace, turn, ProjectLoop, Settings, WaitOptions};
 
@@ -19,6 +19,10 @@ pub(super) struct Args {
     /// Read a UTF-8 prompt from a file, or use - to read stdin
     #[arg(long, conflicts_with = "message")]
     message_file: Option<PathBuf>,
+
+    /// Attach a local file. Repeat for multiple files
+    #[arg(long = "attach", value_name = "PATH")]
+    attachments: Vec<PathBuf>,
 
     /// Full ID of an existing thread. Omit to create a thread
     #[arg(long)]
@@ -82,12 +86,7 @@ impl Args {
     }
 }
 
-pub(super) async fn run(
-    client: &ProjectLoop,
-    routes: ApiRoutes,
-    mut args: Args,
-    message: &str,
-) -> Result<()> {
+pub(super) async fn run(client: &ProjectLoop, mut args: Args, message: &str) -> Result<()> {
     if args.settings.model.is_none() {
         if let Some(id) = args.thread {
             args.settings.inherit_model(
@@ -99,7 +98,7 @@ pub(super) async fn run(
             );
         }
         if args.settings.model.is_none() && args.settings.harness != Some(super::Harness::Pi) {
-            let discovery = models::discover(client.ctx.client.clone(), routes)
+            let discovery = models::discover(client.ctx.client.clone(), client.routes.clone())
                 .await
                 .context(
                     "find the default Loop model. Use --model MODEL_ID to select one explicitly",
@@ -110,6 +109,13 @@ pub(super) async fn run(
     }
     let parent = trace::resolve(&client.ctx, args.settings.trace_parent.as_deref()).await?;
     let settings = args.settings.selection()?;
+    let content = Prompt {
+        text: message.to_owned(),
+        inline: Vec::new(),
+        files: args.attachments,
+    }
+    .prepare(&client.ctx.client, &client.routes)
+    .await?;
     let id = match args.thread {
         Some(id) => id,
         None => {
@@ -123,7 +129,7 @@ pub(super) async fn run(
     let thread = client.thread(id);
     let dashboard = client.dashboard(thread.id);
     let submission = tokio::select! {
-        result = client.submit(thread, message, settings, parent.as_deref(), args.idempotency_key.as_deref()) => {
+        result = client.submit(thread, &content, settings, parent.as_deref(), args.idempotency_key.as_deref()) => {
             result.with_context(|| format!("Open the thread in Loop to check the submission: {dashboard}"))?
         }
         result = tokio::signal::ctrl_c() => {

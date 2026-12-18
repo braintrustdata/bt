@@ -1,6 +1,12 @@
+use std::cell::OnceCell;
+use std::ops::Range;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use crate::loop_cmd::attachments::{InlineFile, Prompt};
+
 use super::command::{self, Completion};
+use super::paths;
 
 #[derive(Default)]
 pub(super) struct Editor {
@@ -13,13 +19,47 @@ pub(super) struct Editor {
     completion_dismissed: bool,
     completion_scroll: Option<usize>,
     models: Vec<String>,
+    files: Vec<InlineFile>,
+    draft_files: Vec<InlineFile>,
+    path_choices: OnceCell<Vec<Completion>>,
 }
 
 impl Editor {
     pub(super) fn insert(&mut self, text: &str) {
         self.reset_completion();
-        self.input.insert_str(self.cursor, text);
+        self.replace(self.cursor..self.cursor, text);
         self.cursor += text.len();
+    }
+
+    fn replace(&mut self, range: Range<usize>, text: &str) {
+        self.files.retain_mut(|file| {
+            if range.end <= file.range.start {
+                let shift = |index: usize| index - range.len() + text.len();
+                file.range = shift(file.range.start)..shift(file.range.end);
+                true
+            } else {
+                range.start >= file.range.end
+            }
+        });
+        self.input.replace_range(range, text);
+    }
+
+    pub(super) fn prompt(&self) -> Prompt {
+        let text = self.input.trim_start();
+        let offset = self.input.len() - text.len();
+        Prompt {
+            text: text.trim_end().to_owned(),
+            inline: self
+                .files
+                .iter()
+                .cloned()
+                .map(|mut file| {
+                    file.range = file.range.start - offset..file.range.end - offset;
+                    file
+                })
+                .collect(),
+            files: Vec::new(),
+        }
     }
 
     pub(super) fn clear(&mut self) {
@@ -28,6 +68,8 @@ impl Editor {
         self.cursor = 0;
         self.history_index = None;
         self.draft.clear();
+        self.files.clear();
+        self.draft_files.clear();
     }
 
     pub(super) fn add_history(&mut self, message: &str) {
@@ -59,11 +101,11 @@ impl Editor {
         match key.code {
             KeyCode::Backspace => {
                 let start = left();
-                self.input.drain(start..self.cursor);
+                self.replace(start..self.cursor, "");
                 self.cursor = start;
             }
             KeyCode::Delete => {
-                self.input.drain(self.cursor..right());
+                self.replace(self.cursor..right(), "");
             }
             KeyCode::Left => self.cursor = left(),
             KeyCode::Right => self.cursor = right(),
@@ -82,11 +124,13 @@ impl Editor {
                     Some(index) => index.saturating_sub(1),
                     None => {
                         self.draft = self.input.clone();
+                        self.draft_files = std::mem::take(&mut self.files);
                         self.history.len() - 1
                     }
                 };
                 self.history_index = Some(index);
                 self.input.clone_from(&self.history[index]);
+                self.files.clear();
                 self.cursor = self.input.len();
             }
             KeyCode::Down => {
@@ -97,6 +141,7 @@ impl Editor {
                     } else {
                         self.history_index = None;
                         self.input = std::mem::take(&mut self.draft);
+                        self.files = std::mem::take(&mut self.draft_files);
                     }
                     self.cursor = self.input.len();
                 }
@@ -122,8 +167,12 @@ impl Editor {
     pub(super) fn completions(&self) -> (Vec<Completion>, usize) {
         let matches = if self.completion_dismissed {
             Vec::new()
-        } else {
+        } else if self.input.starts_with('/') {
             command::suggestions(&self.input, &self.models)
+        } else {
+            self.path_choices
+                .get_or_init(|| paths::suggestions(&self.input, self.cursor))
+                .clone()
         };
         (matches, self.completion)
     }
@@ -148,6 +197,39 @@ impl Editor {
             }
             KeyCode::Esc => self.dismiss_completion(),
             KeyCode::Tab | KeyCode::Enter => {
+                if matches[0].path.is_some() {
+                    if key.code == KeyCode::Enter {
+                        return selected != 0;
+                    }
+                    if let Some(path) = matches
+                        .get(selected.saturating_sub(1))
+                        .and_then(|item| item.path.as_ref())
+                    {
+                        let start = path.range.start;
+                        self.replace(path.range.clone(), &path.replacement);
+                        let end = start + path.replacement.len();
+                        self.cursor = end;
+                        if path.directory {
+                            if path.replacement.ends_with('"') {
+                                self.cursor -= 1;
+                            }
+                            self.reset_completion();
+                        } else {
+                            if !self.input[end..].starts_with(char::is_whitespace) {
+                                self.replace(end..end, " ");
+                            }
+                            self.cursor =
+                                end + self.input[end..].chars().next().map_or(0, char::len_utf8);
+                            self.files.push(InlineFile {
+                                range: start..end,
+                                path: path.path.clone(),
+                            });
+                            self.files.sort_unstable_by_key(|file| file.range.start);
+                            self.dismiss_completion();
+                        }
+                    }
+                    return true;
+                }
                 let suggestion = if key.code == KeyCode::Tab {
                     matches.get(selected.saturating_sub(1))
                 } else {
@@ -164,6 +246,7 @@ impl Editor {
                     return false;
                 };
                 self.input.clone_from(&suggestion.input);
+                self.files.clear();
                 let tab = key.code == KeyCode::Tab;
                 let needs_value = !suggestion.parameter.is_empty();
                 if tab || needs_value {
@@ -199,6 +282,7 @@ impl Editor {
     }
 
     fn reset_completion(&mut self) {
+        self.path_choices.take();
         self.completion = 0;
         self.completion_dismissed = false;
         self.completion_scroll = None;
@@ -222,6 +306,30 @@ mod tests {
 
     fn press(editor: &mut Editor, code: KeyCode) -> bool {
         editor.completion_key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn tab_marks_only_the_completed_file_and_edits_invalidate_the_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample notes.txt");
+        std::fs::write(&path, "fixture").unwrap();
+        let prefix = dir.path().join("sample");
+        let mut editor = Editor::default();
+        editor.insert(&format!("before @{} after", prefix.display()));
+        editor.cursor -= " after".len();
+        assert!(editor.completion_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)));
+        assert!(editor.input.starts_with("before @\""));
+        assert!(editor.input.ends_with(" after"));
+        let prompt = editor.prompt();
+        assert_eq!(prompt.inline.len(), 1);
+        let mark = &prompt.inline[0];
+        assert_eq!(mark.path, path);
+        editor.cursor = 0;
+        editor.insert("  ");
+        assert_eq!(editor.prompt().inline[0].range, mark.range);
+        editor.cursor = mark.range.start + 4;
+        editor.insert("x");
+        assert!(editor.prompt().inline.is_empty());
     }
 
     #[test]

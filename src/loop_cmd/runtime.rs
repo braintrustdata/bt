@@ -345,7 +345,7 @@ pub(super) struct SubmitTurn<'a> {
 #[derive(Serialize)]
 pub(super) struct UserMessage<'a> {
     pub role: &'static str,
-    pub content: &'a str,
+    pub content: &'a super::attachments::Content,
 }
 
 #[derive(Deserialize)]

@@ -1,6 +1,7 @@
 mod command;
 mod editor;
 mod markdown;
+mod paths;
 mod render;
 mod state;
 mod terminal;
@@ -13,19 +14,17 @@ use clap::ValueEnum;
 use crossterm::event::{Event as TerminalEvent, KeyCode, KeyEventKind};
 use tokio::task::JoinSet;
 
-use crate::http::ApiRoutes;
-
 use super::models::{self, ModelDiscovery};
 use super::output::terminal_text;
 use super::runtime::EventQuery;
 use super::turn as runtime_turn;
 use super::{ChatArgs, Harness, ProjectLoop, Settings};
 use command::Command;
-use state::{Chat, Entry};
+use state::Chat;
 use terminal::{draw, is_exit, terminal_event, Screen, FRAME_INTERVAL};
 use turn::{run_turn, TurnSource};
 
-pub(super) async fn run(client: &ProjectLoop, routes: ApiRoutes, args: ChatArgs) -> Result<()> {
+pub(super) async fn run(client: &ProjectLoop, args: ChatArgs) -> Result<()> {
     let mut chat = Chat::new(terminal_text(&client.ctx.project.name));
     #[cfg(unix)]
     let result = {
@@ -34,13 +33,13 @@ pub(super) async fn run(client: &ProjectLoop, routes: ApiRoutes, args: ChatArgs)
         let mut interrupt = signal(SignalKind::interrupt())?;
         tokio::select! {
             biased;
-            result = run_chat(client, routes, args, &mut chat) => result,
+            result = run_chat(client, args, &mut chat) => result,
             _ = terminate.recv() => Err(anyhow::anyhow!("Loop chat terminated")),
             _ = interrupt.recv() => Ok(()),
         }
     };
     #[cfg(not(unix))]
-    let result = run_chat(client, routes, args, &mut chat).await;
+    let result = run_chat(client, args, &mut chat).await;
     if let Some(thread) = chat.thread {
         if chat.submitting {
             eprintln!(
@@ -54,19 +53,17 @@ pub(super) async fn run(client: &ProjectLoop, routes: ApiRoutes, args: ChatArgs)
     result
 }
 
-async fn run_chat(
-    client: &ProjectLoop,
-    routes: ApiRoutes,
-    mut args: ChatArgs,
-    chat: &mut Chat,
-) -> Result<()> {
+async fn run_chat(client: &ProjectLoop, mut args: ChatArgs, chat: &mut Chat) -> Result<()> {
     let thread = args.thread.map(|id| client.thread(id));
     let mut save_settings = thread.is_some()
         && (args.settings.model.is_some()
             || args.settings.harness.is_some()
             || args.settings.endpoint.is_some());
     let mut discovery = JoinSet::new();
-    discovery.spawn(models::discover(client.ctx.client.clone(), routes));
+    discovery.spawn(models::discover(
+        client.ctx.client.clone(),
+        client.routes.clone(),
+    ));
     let mut discovery_error = None;
     let mut resume = None;
     if let Some(thread) = thread {
@@ -266,11 +263,14 @@ async fn run_chat(
                             continue;
                         }
                     };
-                    chat.editor.commit(&message);
-                    chat.transcript.follow();
-                    chat.add(Entry::user(message.clone()));
+                    let prompt = chat.editor.prompt();
+                    let attachment_draft = prompt.has_attachments();
+                    if !attachment_draft {
+                        chat.record_user_message(&message);
+                    }
                     let source = TurnSource::Submit {
-                        message: &message,
+                        prompt,
+                        attachment_draft: attachment_draft.then_some(message.as_str()),
                         selection: settings,
                         save_settings: &mut save_settings,
                         trace_parent: args.settings.trace_parent.as_deref(),
@@ -362,7 +362,7 @@ fn slash_command(settings: &mut Settings, chat: &mut Chat, line: &str) -> Result
     let value = value.trim();
     match (Command::parse(command), value) {
         (Some(Command::Exit), "") => return Ok(true),
-        (Some(Command::Help), "") => chat.notice("Chat commands", "/model MODEL  ·  /harness default|codex|pi  ·  /endpoint NAME|clear  ·  /settings  ·  /resume  ·  /exit\n\nType / for command completions. Use Up and Down to cycle, Tab to complete, or Enter to complete and run.\n\nScroll with the mouse wheel or PgUp/PgDn. Press Ctrl+End to follow live output. Click a tool call to show or hide its details."),
+        (Some(Command::Help), "") => chat.notice("Chat commands", "/model MODEL  ·  /harness default|codex|pi  ·  /endpoint NAME|clear  ·  /settings  ·  /resume  ·  /exit\n\nType / for command completions. Use Up and Down to cycle, Tab to complete, or Enter to complete and run.\n\nType @ to complete a path. Press Tab to open a directory or select a file to attach.\n\nScroll with the mouse wheel or PgUp/PgDn. Press Ctrl+End to follow live output. Click a tool call to show or hide its details."),
         (Some(Command::Settings), "") => chat.notice("Settings", &format!("Harness {} · Model {} · Endpoint {}",
             settings.harness.and_then(Harness::wire).unwrap_or("default"),
             settings.model.as_deref().unwrap_or("unset"),

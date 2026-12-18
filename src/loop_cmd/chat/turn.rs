@@ -5,6 +5,7 @@ use crossterm::event::{Event as TerminalEvent, KeyCode, KeyEventKind, KeyModifie
 use futures_util::{stream::FuturesUnordered, StreamExt};
 use tokio::sync::mpsc;
 
+use crate::loop_cmd::attachments::Prompt;
 use crate::loop_cmd::output::terminal_text;
 use crate::loop_cmd::runtime::{ApprovalResponse, Event, Selection, ThreadRef};
 use crate::loop_cmd::{trace, turn, ProjectLoop, Settings};
@@ -14,7 +15,8 @@ use super::terminal::{draw, is_exit, terminal_event, Screen, FRAME_INTERVAL};
 
 pub(super) enum TurnSource<'a> {
     Submit {
-        message: &'a str,
+        prompt: Prompt,
+        attachment_draft: Option<&'a str>,
         selection: Selection<'a>,
         save_settings: &'a mut bool,
         trace_parent: Option<&'a str>,
@@ -28,6 +30,7 @@ pub(super) enum TurnSource<'a> {
 }
 
 enum Update {
+    AttachmentsReady(String),
     Opened(ThreadRef),
     Submitting,
     Accepted(String),
@@ -38,6 +41,11 @@ enum Update {
 impl Update {
     fn apply(self, chat: &mut Chat, show_users: bool) {
         match self {
+            Self::AttachmentsReady(message) => {
+                chat.record_user_message(&message);
+                chat.presented = Some(chat.entries.len());
+                chat.status = Some("Sending…");
+            }
             Self::Opened(thread) => {
                 chat.thread = Some(thread.id);
                 chat.status = Some("Sending…");
@@ -74,7 +82,16 @@ pub(super) async fn run_turn(
         TurnSource::Resume { progress, .. } => std::mem::take(progress),
         TurnSource::Submit { .. } => turn::Progress::default(),
     };
-    chat.status = Some(if resumed {
+    let mut uploading = matches!(
+        &source,
+        TurnSource::Submit {
+            attachment_draft: Some(_),
+            ..
+        }
+    );
+    chat.status = Some(if uploading {
+        "Uploading attachments…"
+    } else if resumed {
         "Loop is working…"
     } else if chat.thread.is_some() {
         "Sending…"
@@ -90,12 +107,17 @@ pub(super) async fn run_turn(
         let mut progress = progress;
         let (thread, turn_id) = match source {
             TurnSource::Submit {
-                message,
+                prompt,
+                attachment_draft,
                 selection,
                 save_settings,
                 trace_parent,
             } => {
                 let parent = trace::resolve(&client.ctx, trace_parent).await?;
+                let content = prompt.prepare(&client.ctx.client, &client.routes).await?;
+                if let Some(message) = attachment_draft {
+                    let _ = tx.send(Update::AttachmentsReady(message.to_owned()));
+                }
                 let thread = match existing_thread {
                     Some(thread) => thread,
                     None => {
@@ -122,7 +144,7 @@ pub(super) async fn run_turn(
                 }
                 let _ = tx.send(Update::Submitting);
                 let submission = client
-                    .submit(thread, message, selection, parent.as_deref(), None)
+                    .submit(thread, &content, selection, parent.as_deref(), None)
                     .await?;
                 (thread, submission.turn.id)
             }
@@ -158,6 +180,7 @@ pub(super) async fn run_turn(
                 break result;
             }
             Some(update) = rx.recv() => {
+                if matches!(update, Update::AttachmentsReady(_)) { uploading = false; }
                 update.apply(chat, show_users);
                 dirty = true;
             }
@@ -185,7 +208,7 @@ pub(super) async fn run_turn(
                             continue;
                         }
                         TerminalEvent::Key(key) => key,
-                        TerminalEvent::Paste(text) if chat.review.is_none() => {
+                        TerminalEvent::Paste(text) if !uploading && chat.review.is_none() => {
                             chat.editor.insert(&terminal_text(&text.replace("\r\n", "\n")));
                             continue;
                         }
@@ -198,7 +221,7 @@ pub(super) async fn run_turn(
                         }
                         return Ok(true);
                     }
-                    if chat.navigation(key) { continue; }
+                    if chat.navigation(key) || uploading { continue; }
                     let reviewing = chat.review.is_some()
                         || (key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('r'));
                     if reviewing && key.kind == KeyEventKind::Press && approvals.is_empty() {

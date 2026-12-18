@@ -1,3 +1,4 @@
+mod attachments;
 mod chat;
 mod events;
 mod models;
@@ -230,12 +231,13 @@ pub async fn run(mut base: BaseArgs, args: LoopArgs) -> Result<()> {
     let client = ProjectLoop {
         ctx,
         runtime,
+        routes,
         agent,
         structured: base.json,
     };
     match command {
         Command::Models => unreachable!("models are listed before resolving the Loop agent"),
-        Command::Chat(args) => chat::run(&client, routes, args).await,
+        Command::Chat(args) => chat::run(&client, args).await,
         Command::List(args) => {
             let page = client
                 .runtime
@@ -252,7 +254,6 @@ pub async fn run(mut base: BaseArgs, args: LoopArgs) -> Result<()> {
         Command::Send(args) => {
             send::run(
                 &client,
-                routes,
                 args,
                 message.as_deref().context("missing Loop message")?,
             )
@@ -264,6 +265,7 @@ pub async fn run(mut base: BaseArgs, args: LoopArgs) -> Result<()> {
 struct ProjectLoop {
     ctx: ProjectContext,
     runtime: Runtime,
+    routes: crate::http::ApiRoutes,
     agent: Agent,
     structured: bool,
 }
@@ -315,7 +317,7 @@ impl ProjectLoop {
     async fn submit(
         &self,
         thread: ThreadRef,
-        message: &str,
+        message: &attachments::Content,
         settings: Selection<'_>,
         parent: Option<&str>,
         idempotency_key: Option<&str>,

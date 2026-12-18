@@ -82,11 +82,13 @@ impl Command {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Completion {
     pub(super) name: String,
     pub(super) parameter: &'static str,
     pub(super) description: &'static str,
     pub(super) input: String,
+    pub(super) path: Option<super::paths::PathEdit>,
 }
 
 pub(super) fn suggestions(input: &str, models: &[String]) -> Vec<Completion> {
@@ -102,6 +104,7 @@ pub(super) fn suggestions(input: &str, models: &[String]) -> Vec<Completion> {
                 parameter: item.command.parameter(),
                 description: item.description,
                 input: item.name.into(),
+                path: None,
             })
             .collect();
     };
@@ -115,6 +118,7 @@ pub(super) fn suggestions(input: &str, models: &[String]) -> Vec<Completion> {
                 parameter: "",
                 description: "",
                 input: format!("{name} {model}"),
+                path: None,
             })
             .collect();
     }
@@ -132,6 +136,7 @@ pub(super) fn suggestions(input: &str, models: &[String]) -> Vec<Completion> {
                 parameter: "",
                 description: "Harness",
                 input: format!("{name} {choice}"),
+                path: None,
             }
         })
         .collect()

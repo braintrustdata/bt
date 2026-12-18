@@ -137,6 +137,12 @@ impl Chat {
         *presented != previous
     }
 
+    pub(super) fn record_user_message(&mut self, message: &str) {
+        self.editor.commit(message);
+        self.transcript.follow();
+        self.add(Entry::user(message.to_owned()));
+    }
+
     pub(super) fn notice(&mut self, title: &str, text: &str) {
         self.add(Entry {
             role: Role::Notice,

@@ -453,6 +453,8 @@ printf '%s\n' 'What changed in this project today?' |
   bt loop send --message-file - --project test-project --no-input --json
 ```
 
+Use `--attach PATH` with `send` to attach a file. Repeat it to attach multiple files. In chat, type `@` followed by a path and press Tab to complete a directory or select a file. Selected paths stay visible in the draft and upload when you send.
+
 After Loop accepts the message, `send --json` writes one result to stdout with `thread_id`, `turn_id`, `status`, and `answer`. Failed results also include `dashboard_url`. Only `completed` exits zero. The answer is the last nonempty assistant message. A completed tool-only turn has an empty answer.
 
 `--timeout` starts when Loop acknowledges the submission. It limits the local wait and leaves the remote turn running. Use `--print-accepted` to get a JSON event on stderr as soon as there is a turn ID, or use a caller-managed deadline to bound the whole process, including reading stdin. If an acknowledgment is lost, inspect the thread before submitting again. To make a retry safe, use the same `--thread`, `--idempotency-key`, and prompt on both attempts. The hosted runtime deduplicates submissions with the same key on that thread for the same user within its retention window.
