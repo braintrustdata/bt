@@ -817,7 +817,7 @@ dependencies = [
 [[package]]
 name = "bt-daemon"
 version = "0.1.0"
-source = "git+https://github.com/braintrustdata/braintrust-coding-agent-plugins?rev=47eeed0f814088a5eee4c5cdaf6b5c13898585cc#47eeed0f814088a5eee4c5cdaf6b5c13898585cc"
+source = "git+https://github.com/braintrustdata/braintrust-coding-agent-plugins?rev=26c177920470a76d5dd2bd1671c4b875b33443b1#26c177920470a76d5dd2bd1671c4b875b33443b1"
 dependencies = [
  "anyhow",
  "async-trait",
