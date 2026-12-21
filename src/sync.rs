@@ -1784,12 +1784,7 @@ async fn run_push(
         }
     });
 
-    let uploader_template = Logs3BatchUploader::new(
-        client.base_url(),
-        client.api_key().to_owned(),
-        (!client.org_name().trim().is_empty()).then(|| client.org_name().to_owned()),
-    )
-    .context("failed to initialize logs3 uploader")?;
+    let uploader_template = client.logs3_uploader()?;
 
     let mut batch: Vec<Map<String, Value>> = Vec::with_capacity(args.page_size);
     let mut seen_roots: HashSet<String> = if state.line_offset > 0 {

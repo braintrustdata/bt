@@ -204,7 +204,7 @@ enum Commands {
     /// Show current identity, org, and project context
     Status(CLIArgs<status::StatusArgs>),
     /// Manage coding-agent tracing
-    Trace(Box<CLIArgs<bt_daemon::TraceArgs>>),
+    Trace(Box<CLIArgs<traces::atif_import::TraceArgs>>),
     // /// View and modify config
     // Config(CLIArgs<config::ConfigArgs>),
 }
@@ -375,7 +375,7 @@ fn try_main() -> Result<()> {
 
     let argv = mcp::hoist_global_args(argv);
     let matches = Cli::command().get_matches_from(&argv);
-    let mut cli = Cli::from_arg_matches(&matches).expect("clap matches should parse");
+    let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
     if let Commands::Status(cmd) = &mut cli.command {
         if find_value_source(&matches, "org_name") == Some(ValueSource::CommandLine) {
             cmd.args.cli_org = cmd.base.org_name.clone();
@@ -438,14 +438,19 @@ fn try_main() -> Result<()> {
             Commands::SelfCommand(cmd) => self_update::run(cmd.base, cmd.args).await?,
             Commands::Switch(cmd) => switch::run(cmd.base, cmd.args).await?,
             Commands::Status(cmd) => status::run(cmd.base, cmd.args).await?,
-            Commands::Trace(cmd) => {
-                bt_daemon::run_trace_with_matches(
-                    cmd.args,
-                    trace_host::context(cmd.base),
-                    Some(&matches),
-                )
-                .await?
-            }
+            Commands::Trace(cmd) => match cmd.args {
+                traces::atif_import::TraceArgs::File(args) => {
+                    traces::atif_import::run(cmd.base, &args.path, args.dry_run).await?
+                }
+                traces::atif_import::TraceArgs::Daemon(args) => {
+                    bt_daemon::run_trace_with_matches(
+                        *args,
+                        trace_host::context(cmd.base),
+                        Some(&matches),
+                    )
+                    .await?
+                }
+            },
         }
         Ok(())
     });

@@ -595,6 +595,21 @@ Coding-agent session tracing is managed with `bt trace`:
 - `bt trace run <agent> [arguments...]` launches one supported agent invocation with tracing enabled.
 - `bt trace import <agent> <session-id>` imports an existing Codex or Claude Code session.
 
+## Import ATIF traces
+
+```bash
+bt trace import file trajectory.atif.jsonl --project my-project
+bt trace import file trajectory.atif.jsonl --dry-run --json
+```
+
+The importer reads consolidated ATIF v2 JSONL and sends trajectory, step, and
+action spans to project logs. It uses your standard Braintrust login and project
+selection. Re-importing the same source identities into the same project reuses
+the span IDs. Dry-run validates and counts spans offline. Add `--json` to either
+command for counts and root span IDs.
+
+Input limits are 16 MiB per line, 64 MiB per file, and 50,000 spans.
+
 ## Legacy `bt setup` and `bt docs`
 
 The older `bt setup` and `bt docs` commands are deprecated. Their compatibility

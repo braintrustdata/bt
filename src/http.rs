@@ -5,6 +5,7 @@ pub use braintrust_sdk_rust::api::backend::btql::{BtqlOptions, Pagination};
 pub use braintrust_sdk_rust::api::backend::{
     BtqlResponse, OperationOptions, ResponseParseError, RetryReason,
 };
+use braintrust_sdk_rust::Logs3BatchUploader;
 use reqwest::ClientBuilder;
 use std::time::Duration;
 pub const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -48,6 +49,15 @@ impl ApiClient {
             BT_USER_AGENT,
         )?))
     }
+    pub(crate) fn logs3_uploader(&self) -> Result<Logs3BatchUploader> {
+        Logs3BatchUploader::new(
+            self.base_url(),
+            self.api_key().to_owned(),
+            (!self.org_name().trim().is_empty()).then(|| self.org_name().to_owned()),
+        )
+        .context("failed to initialize logs3 uploader")
+    }
+
     pub fn with_options(&self, options: OperationOptions) -> Self {
         Self(self.0.with_options(options))
     }

@@ -91,7 +91,7 @@ impl Server {
         Self { url, state, handle }
     }
 
-    async fn run(&self, root: &Path, args: &[&str]) -> Output {
+    fn command(&self, root: &Path) -> Command {
         let mut cmd = Command::new(common::bt_binary_path(root));
         // Isolate credentials/config and keep every request on the mock server.
         for (key, _) in std::env::vars_os() {
@@ -103,8 +103,13 @@ impl Server {
             .env("XDG_CONFIG_HOME", root)
             .env("BRAINTRUST_API_KEY", "test-key")
             .env("BRAINTRUST_APP_URL", &self.url)
-            .env("BRAINTRUST_API_URL", &self.url)
-            .args(["sync", "--json"])
+            .env("BRAINTRUST_API_URL", &self.url);
+        cmd
+    }
+
+    async fn run(&self, root: &Path, args: &[&str]) -> Output {
+        let mut cmd = self.command(root);
+        cmd.args(["sync", "--json"])
             .args(args)
             .arg("--root")
             .arg(root.join("sync"));
@@ -254,5 +259,149 @@ async fn pull_rejects_repeated_cursors_before_fetching_duplicate_rows() {
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stdout).contains("pagination loop detected"));
     assert_eq!(server.state.queries.lock().unwrap().len(), 2);
+    server.handle.stop(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn atif_import_previews_and_replays_shared_fixture() {
+    let server = Server::start().await;
+    let root = tempfile::tempdir().unwrap();
+    let fixture = root.path().join("consolidated.jsonl");
+    std::fs::write(
+        &fixture,
+        include_bytes!("trace-fixtures/trajectory.atif.jsonl"),
+    )
+    .unwrap();
+
+    let mut dry_run = server.command(root.path());
+    dry_run
+        .env_remove("BRAINTRUST_API_KEY")
+        .args([
+            "trace",
+            "import",
+            "file",
+            "--dry-run",
+            "--json",
+            "--no-input",
+        ])
+        .arg(&fixture);
+    let preview = success(&dry_run.output().unwrap());
+    assert_eq!(preview["dry_run"], true);
+    assert_eq!(preview["span_count"], 11);
+    assert_eq!(preview["trajectory_count"], 3);
+    assert_eq!(preview["step_count"], 6);
+    assert_eq!(preview["action_count"], 2);
+    assert_eq!(preview["uploaded_span_count"], 0);
+    assert!(server.state.uploads.lock().unwrap().is_empty());
+
+    let import = |file: &Path| {
+        let mut command = server.command(root.path());
+        command
+            .args([
+                "trace",
+                "import",
+                "file",
+                "--json",
+                "--no-input",
+                "-p",
+                "test-project",
+            ])
+            .arg(file);
+        tokio::task::spawn_blocking(move || command.output().unwrap())
+    };
+
+    *server.state.fail_next.lock().unwrap() = true;
+    let failed = import(&fixture).await.unwrap();
+    assert!(!failed.status.success());
+    let summary = success(&import(&fixture).await.unwrap());
+    assert_eq!(summary["project"]["id"], PROJECT);
+    assert_eq!(summary["uploaded_span_count"], 11);
+    assert_eq!(preview["root_span_ids"], summary["root_span_ids"]);
+
+    let renamed = root.path().join("same-source.txt");
+    let source = include_str!("trace-fixtures/trajectory.atif.jsonl");
+    let mut lines: Vec<_> = source.lines().collect();
+    lines[1..].reverse();
+    std::fs::write(&renamed, lines.join("\n")).unwrap();
+    success(&import(&renamed).await.unwrap());
+    let uploads = server.state.uploads.lock().unwrap().clone();
+    assert_eq!(uploads.len(), 3);
+    assert_eq!(uploads[0]["rows"], uploads[1]["rows"]);
+    assert_eq!(uploads[1]["rows"], uploads[2]["rows"]);
+
+    let rows = uploads[1]["rows"].as_array().unwrap();
+    assert!(rows
+        .iter()
+        .all(|row| row["project_id"] == PROJECT && row["log_id"] == "g"));
+    let trajectory = |id| {
+        rows.iter()
+            .find(|row| {
+                let atif = &row["metadata"]["atif"];
+                atif["trajectory_id"] == id && atif.get("step_id").is_none()
+            })
+            .unwrap()
+    };
+    let main = trajectory("main");
+    assert_eq!(main["input"], "Read the fixture.");
+    assert_eq!(main["output"], "The fixture was read.");
+    assert!(main["metrics"].get("tokens").is_none());
+    assert_eq!(
+        main["metadata"]["atif"]["final_metrics"]["total_input_tokens"],
+        35
+    );
+    assert_eq!(
+        trajectory("retry")["metadata"]["atif"]["parent_reason"],
+        "retry"
+    );
+    assert!(trajectory("retry").get("output").is_none());
+
+    let action = |id| {
+        rows.iter()
+            .find(|row| row["metadata"]["atif"]["action_id"] == id)
+            .unwrap()
+    };
+    let read = action("read");
+    assert_eq!(read["input"], json!({"path": "fixture.txt"}));
+    assert_eq!(read["output"], "fixture contents");
+    assert_eq!(read["metrics"]["start"].as_f64(), Some(1767225603.0));
+    assert_eq!(read["metrics"]["end"].as_f64(), Some(1767225605.0));
+    let helper = trajectory("helper");
+    assert_eq!(
+        helper["span_parents"],
+        json!([action("inspect")["span_id"]])
+    );
+    assert_eq!(helper["root_span_id"], main["span_id"]);
+
+    let step = |trajectory_id, id| {
+        rows.iter()
+            .find(|row| {
+                let atif = &row["metadata"]["atif"];
+                atif["trajectory_id"] == trajectory_id
+                    && atif["step_id"] == id
+                    && atif.get("action_id").is_none()
+            })
+            .unwrap()
+    };
+    let model = step("main", 2);
+    assert_eq!(model["metrics"]["prompt_tokens"], 20);
+    assert_eq!(model["metrics"]["completion_tokens"], 6);
+    assert_eq!(model["metrics"]["tokens"], 26);
+    assert_eq!(model["metrics"]["prompt_cached_tokens"], 8);
+    assert_eq!(model["metrics"]["prompt_cache_creation_tokens"], 3);
+    assert_eq!(model["metrics"]["completion_reasoning_tokens"], 2);
+    assert_eq!(model["metrics"]["start"].as_f64(), Some(1767225602.0));
+    assert_eq!(step("main", 3)["metrics"]["tokens"], 19);
+    assert_eq!(
+        step("main", 3)["input"],
+        json!([
+            {"role": "tool", "tool_call_id": "read", "content": "fixture contents"},
+            {"role": "tool", "tool_call_id": "inspect", "content": "inspection complete"}
+        ])
+    );
+    assert_eq!(
+        step("helper", 1)["metadata"]["atif"]["original_trajectory_id"],
+        "main"
+    );
+
     server.handle.stop(true).await;
 }

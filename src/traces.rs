@@ -40,6 +40,7 @@ use crate::projects::api::Project;
 use crate::ui::{fuzzy_select, is_interactive, with_spinner};
 use crate::utils::parse_duration_to_seconds;
 
+pub(crate) mod atif_import;
 mod waterfall;
 
 const MAX_TRACE_SPANS: usize = 5000;

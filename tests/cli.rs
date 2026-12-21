@@ -1181,8 +1181,31 @@ fn trace_help_exposes_user_commands_and_hides_internal_commands() {
         .stdout(predicate::str::contains("<SOURCE>"))
         .stdout(predicate::str::contains("[SESSION_ID_OR_PATH]..."))
         .stdout(predicate::str::contains("--all"))
+        .stdout(predicate::str::contains("file"))
         .stdout(predicate::str::contains("codex"))
         .stdout(predicate::str::contains("claude"));
+
+    bt_command()
+        .args(["trace", "import", "file", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("<PATH>"))
+        .stdout(predicate::str::contains("--dry-run"))
+        .stdout(predicate::str::contains("--project"));
+
+    bt_command()
+        .args(["trace", "import", "file"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("<PATH>"));
+
+    bt_command()
+        .args(["trace", "import", "--all", "file", "test.jsonl"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "only supported for coding-agent session imports",
+        ));
 
     bt_command()
         .args(["trace", "replay", "--help"])
