@@ -98,13 +98,15 @@ fn start_mock_auth_server() -> (u16, thread::JoinHandle<()>) {
     (port, handle)
 }
 
-/// Mock API server that handles auth, experiment registration, and log ingestion.
+type CapturedRequests = Arc<Mutex<Vec<serde_json::Value>>>;
+
+/// Mock API server that handles auth, experiment registration, hosted evals, and log ingestion.
 /// Counts the number of log rows received via the `/logs3` endpoint so that
 /// tests can verify all SDK log events were flushed before a given point.
 fn start_mock_api_server() -> (
     u16,
     Arc<AtomicUsize>,
-    Arc<Mutex<Vec<serde_json::Value>>>,
+    CapturedRequests,
     thread::JoinHandle<()>,
 ) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock api server");
@@ -136,6 +138,20 @@ fn start_mock_api_server() -> (
                 .find("\r\n\r\n")
                 .map(|pos| &request[pos + 4..])
                 .unwrap_or("");
+
+            if first_line.starts_with("POST /v1/eval ") {
+                experiments_clone
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::from_str(body).unwrap());
+                let events = concat!(
+                    "event: summary\ndata: ",
+                    r#"{"projectName":"test-project","experimentName":"test-run","scores":{"exact":{"name":"exact","score":1}}}"#,
+                    "\n\nevent: done\ndata: \n\n",
+                );
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{events}", events.len()).unwrap();
+                continue;
+            }
 
             let response_body = if first_line.contains("/logs3") {
                 if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(body) {
@@ -179,6 +195,84 @@ fn start_mock_api_server() -> (
     });
 
     (port, log_row_count, experiments, handle)
+}
+
+#[test]
+fn hosted_yaml_submits_the_job_with_relative_files_and_streams_the_result() {
+    let (port, _, requests, _) = start_mock_api_server();
+    let url = format!("http://127.0.0.1:{port}");
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join(".git")).unwrap();
+    std::fs::create_dir(root.join("jobs")).unwrap();
+    std::fs::write(root.join("questions.json"), r#"[{"input":"./literal.ts"}]"#).unwrap();
+    std::fs::write(root.join("jobs/data.jsonl"), "1\n2\n").unwrap();
+    std::fs::write(
+        root.join("jobs/score.ts"),
+        "export default (): number => 1;",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("jobs/test.eval.yaml"),
+        r#"
+job_name: test-job
+project: test-project
+agents: [{name: codex}]
+datasets:
+  - name: test-data
+    data: ../questions.json
+  - ref: braintrust://datasets/test-saved
+scores:
+  - name: exact
+    inline_context: {runtime: node, version: "22", sdk_major_version: 4}
+    code: ./score.ts
+world:
+  read_only: true
+  services:
+    example:
+      service: braintrust://services/test-service
+      seed:
+        source: ./data.jsonl
+"#,
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .current_dir(root)
+        .args([
+            "eval",
+            "jobs/test.eval.yaml",
+            "--jsonl",
+            "--project",
+            "test-override",
+        ])
+        .env("BRAINTRUST_API_KEY", "test-key")
+        .env("BRAINTRUST_APP_URL", &url)
+        .env("BRAINTRUST_API_URL", &url)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let summary: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(summary["scores"]["exact"]["score"], 1.0);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["stream"], true);
+    let job = &requests[0]["job"];
+    assert_eq!(job["project"], "test-override");
+    assert_eq!(job["datasets"][0]["data"][0]["input"], "./literal.ts");
+    assert_eq!(
+        job["datasets"][1]["ref"],
+        "braintrust://datasets/test-saved"
+    );
+    assert_eq!(job["scores"][0]["code"], "export default (): number => 1;");
+    assert_eq!(
+        job["world"]["services"]["example"]["seed"]["source"],
+        serde_json::json!({"type":"inline","items":[1,2]})
+    );
 }
 
 /// Find an available TCP port.

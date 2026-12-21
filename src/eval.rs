@@ -1,3 +1,5 @@
+mod hosted;
+
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::io::IsTerminal;
@@ -275,6 +277,7 @@ pub enum EvalLanguage {
 #[command(after_help = "\
 Examples:
   bt eval my.eval.ts
+  bt eval my.eval.yaml
   bt eval --no-send-logs --runner tsx my.eval.ts
   bt eval --language python my_eval.py
   bt eval ./cmd/evals
@@ -282,7 +285,7 @@ Examples:
 ")]
 pub struct EvalArgs {
     /// Eval files, directories, or glob patterns to execute (e.g. foo.eval.ts, tests/, "**/*.eval.ts").
-    /// Defaults to the current directory.
+    /// Defaults to the current directory. Pass a YAML job explicitly to run it on Braintrust.
     #[arg(value_name = "FILE")]
     pub files: Vec<String>,
 
@@ -526,6 +529,13 @@ pub async fn run(base: BaseArgs, args: EvalArgs) -> Result<()> {
             validate_eval_input_files(&files)?;
             (args.language, files)
         };
+
+    if files
+        .iter()
+        .any(|path| path.ends_with(".yaml") || path.ends_with(".yml"))
+    {
+        return hosted::run(&base, &args, &files).await;
+    }
 
     let sampling = if let Some(first) = args.first {
         EvalSamplingMode::First { count: first }
@@ -3352,63 +3362,43 @@ struct SseDependenciesEventData {
 }
 
 fn handle_sse_event(event: Option<String>, data: String, tx: &mpsc::UnboundedSender<EvalEvent>) {
-    let event_name = event.unwrap_or_default();
-    match event_name.as_str() {
-        "processing" => {
-            if let Ok(payload) = serde_json::from_str::<ProcessingEventData>(&data) {
-                let _ = tx.send(EvalEvent::Processing(payload));
-            }
-        }
-        "start" => {
-            if let Ok(start) = serde_json::from_str::<ExperimentStart>(&data) {
-                let _ = tx.send(EvalEvent::Start(start));
-            }
-        }
-        "summary" => {
-            if let Ok(summary) = serde_json::from_str::<ExperimentSummary>(&data) {
-                let _ = tx.send(EvalEvent::Summary(summary));
-            }
-        }
-        "progress" => {
-            if let Ok(progress) = serde_json::from_str::<SseProgressEventData>(&data) {
-                let _ = tx.send(EvalEvent::Progress(progress));
-            }
-        }
-        "console" => {
-            if let Ok(console) = serde_json::from_str::<SseConsoleEventData>(&data) {
-                let _ = tx.send(EvalEvent::Console {
-                    stream: console.stream,
-                    message: console.message,
-                });
-            }
-        }
-        "error" => {
-            if let Ok(payload) = serde_json::from_str::<EvalErrorPayload>(&data) {
-                let _ = tx.send(EvalEvent::Error {
-                    message: payload.message,
-                    stack: payload.stack,
-                    status: payload.status,
-                });
-            } else {
-                let _ = tx.send(EvalEvent::Error {
-                    message: data,
-                    stack: None,
-                    status: None,
-                });
-            }
-        }
-        "dependencies" => {
-            if let Ok(payload) = serde_json::from_str::<SseDependenciesEventData>(&data) {
-                let _ = tx.send(EvalEvent::Dependencies {
-                    files: payload.files,
-                });
-            }
-        }
-        "done" => {
-            let _ = tx.send(EvalEvent::Done);
-        }
-        _ => {}
+    if let Ok(Some(event)) = parse_sse_event(event.as_deref().unwrap_or_default(), data) {
+        let _ = tx.send(event);
     }
+}
+
+fn parse_sse_event(event: &str, data: String) -> serde_json::Result<Option<EvalEvent>> {
+    Ok(Some(match event {
+        "processing" => EvalEvent::Processing(serde_json::from_str(&data)?),
+        "start" => EvalEvent::Start(serde_json::from_str(&data)?),
+        "summary" => EvalEvent::Summary(serde_json::from_str(&data)?),
+        "progress" => EvalEvent::Progress(serde_json::from_str(&data)?),
+        "console" => {
+            let console: SseConsoleEventData = serde_json::from_str(&data)?;
+            EvalEvent::Console {
+                stream: console.stream,
+                message: console.message,
+            }
+        }
+        "error" => match serde_json::from_str::<EvalErrorPayload>(&data) {
+            Ok(payload) => EvalEvent::Error {
+                message: payload.message,
+                stack: payload.stack,
+                status: payload.status,
+            },
+            Err(_) => EvalEvent::Error {
+                message: serde_json::from_str(&data).unwrap_or(data),
+                stack: None,
+                status: None,
+            },
+        },
+        "dependencies" => {
+            let deps: SseDependenciesEventData = serde_json::from_str(&data)?;
+            EvalEvent::Dependencies { files: deps.files }
+        }
+        "done" => EvalEvent::Done,
+        _ => return Ok(None),
+    }))
 }
 
 struct EvalUi {

@@ -5,6 +5,7 @@ pub use braintrust_sdk_rust::api::backend::btql::{BtqlOptions, Pagination};
 pub use braintrust_sdk_rust::api::backend::{
     BtqlResponse, OperationOptions, ResponseParseError, RetryReason,
 };
+use braintrust_sdk_rust::api::sse;
 use reqwest::ClientBuilder;
 use std::time::Duration;
 pub const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -48,6 +49,26 @@ impl ApiClient {
             BT_USER_AGENT,
         )?))
     }
+    pub async fn eval_job(
+        &self,
+        job: serde_json::Value,
+    ) -> Result<sse::BoxSseStream<Result<sse::SseEvent<String>, sse::StreamingError>>> {
+        // The generated RunEval request only accepts a single experiment.
+        let http = build_http_client_from_builder(
+            reqwest::Client::builder()
+                .connect_timeout(DEFAULT_HTTP_TIMEOUT)
+                .redirect(reqwest::redirect::Policy::none()),
+        )?;
+        let client = sse::SseClient::new().with_http_client(http);
+        let request = client
+            .post(self.url("/v1/eval"))
+            .bearer_auth(self.api_key())
+            .header("x-bt-org-name", self.org_name())
+            .header(reqwest::header::ACCEPT, "text/event-stream")
+            .json(&serde_json::json!({ "job": job, "stream": true }));
+        Ok(client.stream_raw(request).await?)
+    }
+
     pub fn with_options(&self, options: OperationOptions) -> Self {
         Self(self.0.with_options(options))
     }
