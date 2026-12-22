@@ -51,7 +51,7 @@ def by_id_or_slug(value, id_key, **by_slug):
         return by_slug
 
 
-def agent_config(agent):
+def agent_task(agent):
     if agent.name in ("codex", "pi"):
         if not agent.model_name or not agent.model_name.strip():
             raise ValueError("Specify model_name for a built-in agent")
@@ -59,7 +59,7 @@ def agent_config(agent):
     if agent.model_name is not None:
         raise ValueError("Saved agents use their configured model")
     (name,) = reference(agent.name, "agents")
-    return by_id_or_slug(name, "id", slug=name)
+    return by_id_or_slug(name, "agent_id", agent_slug=name)
 
 
 def plan(raw, project_override=None):
@@ -107,14 +107,14 @@ def plan(raw, project_override=None):
     experiments = []
     for trial in trials:
         (dataset,) = reference(trial.task.name, "datasets")
-        agent = agent_config(trial.agent)
-        label = agent.get("slug") or agent.get("id") or (f"{trial.agent.name} · {trial.agent.model_name}")
+        agent = agent_task(trial.agent)
+        label = agent.get("agent_slug") or agent.get("agent_id") or (f"{trial.agent.name} · {trial.agent.model_name}")
         experiments.append(
             {
                 "name": f"{job.job_name} · {label} · {dataset}",
                 "dataset": dataset,
                 "version": trial.task.ref,
-                "agent": {"type": "braintrust", **agent},
+                "task": {"type": "world_agent", **agent},
             }
         )
     return {
