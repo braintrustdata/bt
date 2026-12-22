@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
-use crate::http::{ApiClient, BtqlResponse, Pagination};
+use crate::http::{ApiClient, BtqlOptions, BtqlResponse, Pagination};
 
 use super::records::DATASET_RECORD_FIELDS;
 
@@ -55,10 +55,25 @@ pub fn created_text(dataset: &Dataset) -> Option<String> {
         .map(|value| value.to_rfc3339())
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
+struct DatasetHead {
+    data: Vec<DatasetHeadXactRow>,
+    freshness_state: Option<crate::sql::FreshnessState>,
+}
+
+#[derive(Deserialize)]
 struct DatasetHeadXactRow {
-    #[serde(rename = "_xact_id", default)]
-    xact_id: Option<String>,
+    max: Option<String>,
+}
+
+impl DatasetHead {
+    fn version(self) -> Option<String> {
+        let latest = self.data.into_iter().next().and_then(|row| row.max);
+        let considered = self
+            .freshness_state
+            .and_then(|state| state.last_considered_xact_id);
+        latest.max(considered).filter(|version| !version.is_empty())
+    }
 }
 
 pub async fn list_datasets(client: &ApiClient, project_id: &str) -> Result<Vec<Dataset>> {
@@ -214,13 +229,14 @@ pub async fn get_dataset_head_xact_id(
     dataset_id: &str,
 ) -> Result<Option<String>> {
     let query = build_dataset_head_xact_query(dataset_id);
-    let response: BtqlResponse<DatasetHeadXactRow> = client.btql(&query).await?;
-    let head = response.data.into_iter().find_map(|row| {
-        row.xact_id
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-    });
-    Ok(head)
+    let response: DatasetHead = client
+        .btql_with_options(&query, {
+            let mut options = BtqlOptions::default();
+            options.realtime = Some(true);
+            options
+        })
+        .await?;
+    Ok(response.version())
 }
 
 fn build_dataset_rows_query(
@@ -296,25 +312,13 @@ fn dataset_rows_select_fields() -> Vec<Value> {
 
 fn build_dataset_head_xact_query(dataset_id: &str) -> Value {
     json!({
-        "select": [{
-            "expr": {"op": "ident", "name": ["_xact_id"]},
-            "alias": "_xact_id",
-        }],
         "from": {
             "op": "function",
             "name": {"op": "ident", "name": ["dataset"]},
-            "args": [{"op": "literal", "value": dataset_id}]
+            "args": [{"op": "literal", "value": dataset_id}],
+            "shape": "spans",
         },
-        "filter": {
-            "op": "ge",
-            "left": {"op": "ident", "name": ["created"]},
-            "right": {"op": "literal", "value": DATASET_ROWS_SINCE}
-        },
-        "sort": [{
-            "expr": {"op": "ident", "name": ["_xact_id"]},
-            "dir": "desc",
-        }],
-        "limit": 1
+        "measures": [{"alias": "max", "expr": {"btql": "to_string(max(_xact_id))"}}],
     })
 }
 
@@ -401,32 +405,13 @@ mod tests {
     }
 
     #[test]
-    fn dataset_head_query_includes_required_filter_sort_and_limit() {
-        let query = build_dataset_head_xact_query("dataset-id");
-        assert_eq!(
-            query,
-            serde_json::json!({
-                "select": [{
-                    "expr": {"op": "ident", "name": ["_xact_id"]},
-                    "alias": "_xact_id",
-                }],
-                "from": {
-                    "op": "function",
-                    "name": {"op": "ident", "name": ["dataset"]},
-                    "args": [{"op": "literal", "value": "dataset-id"}]
-                },
-                "filter": {
-                    "op": "ge",
-                    "left": {"op": "ident", "name": ["created"]},
-                    "right": {"op": "literal", "value": "1970-01-01T00:00:00Z"}
-                },
-                "sort": [{
-                    "expr": {"op": "ident", "name": ["_xact_id"]},
-                    "dir": "desc",
-                }],
-                "limit": 1
-            })
-        );
+    fn dataset_head_includes_deletions_after_the_last_visible_row() {
+        let head: DatasetHead = serde_json::from_value(json!({
+            "data": [{"max": "100"}],
+            "freshness_state": {"last_considered_xact_id": "101"}
+        }))
+        .unwrap();
+        assert_eq!(head.version().as_deref(), Some("101"));
     }
 
     #[test]

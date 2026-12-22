@@ -1,121 +1,68 @@
 use super::{parse_sse_event, EvalArgs, EvalEvent, EvalUi};
 use crate::args::BaseArgs;
 use crate::auth::login;
+use crate::datasets::api::{get_dataset_head_xact_id, list_datasets};
 use crate::http::ApiClient;
-use crate::sync::{read_json_file, read_jsonl_values};
-use crate::utils::{read_yaml_object_source, GitRepo};
+use crate::projects::api::get_project_by_name;
+use crate::python_runner::resolve_python_interpreter;
+use crate::utils::read_yaml_object_source;
 use anyhow::{bail, ensure, Context, Result};
+use braintrust_sdk_rust::api::types::RunEval;
 use futures_util::TryStreamExt;
+use serde::Deserialize;
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+use std::process::{Command, Stdio};
 
-struct Files<'a> {
-    dir: &'a Path,
-    root: &'a Path,
+#[derive(Deserialize)]
+struct Plan {
+    project: String,
+    job_name: String,
+    experiments: Vec<Experiment>,
+    world: Option<World>,
+    scores: Vec<Value>,
+    trial_count: usize,
+    max_concurrency: usize,
 }
 
-impl Files<'_> {
-    fn resolve(&self, path: &str) -> Result<PathBuf> {
-        let file = dunce::canonicalize(self.dir.join(path))
-            .with_context(|| format!("cannot resolve eval file {path}"))?;
-        ensure!(
-            file.starts_with(self.root) && file.is_file(),
-            "expected a file inside {}: {path}",
-            self.root.display()
-        );
-        Ok(file)
-    }
-
-    fn code(&self, value: &mut Value, key: &str) -> Result<()> {
-        if let Some(path) = value[key].as_str().filter(|p| is_local(p)) {
-            let file = self.resolve(path)?;
-            ensure!(
-                file.extension().is_some_and(|ext| ext == "ts"),
-                "expected a .ts file: {path}"
-            );
-            value[key] = Value::String(
-                std::fs::read_to_string(&file)
-                    .with_context(|| format!("cannot read {}", file.display()))?,
-            );
-        }
-        Ok(())
-    }
-
-    fn data(&self, path: &str) -> Result<Value> {
-        let file = self.resolve(path)?;
-        match file.extension().and_then(|s| s.to_str()) {
-            Some("json") => read_json_file(&file),
-            Some("jsonl") => Ok(Value::Array(read_jsonl_values(&file)?)),
-            _ => bail!("expected a .json or .jsonl file: {path}"),
-        }
-    }
+#[derive(Deserialize)]
+struct Experiment {
+    name: String,
+    dataset: String,
+    version: Option<String>,
+    task: Value,
 }
 
-fn is_local(path: &str) -> bool {
-    path.starts_with("./") || path.starts_with("../")
+#[derive(Deserialize)]
+struct World {
+    dataset: String,
+    row_id: String,
 }
 
-fn load(path: &str) -> Result<Value> {
-    let mut job = Value::Object(read_yaml_object_source(&format!("@{path}"), path)?);
-    let file = dunce::canonicalize(path)?;
-    let dir = file.parent().context("missing eval directory")?;
-    let repo = GitRepo::discover_from(dir);
-    let files = Files {
-        dir,
-        root: repo.as_ref().map_or(dir, GitRepo::root),
-    };
-    for dataset in job
-        .get_mut("datasets")
-        .and_then(Value::as_array_mut)
-        .context("expected datasets in eval YAML")?
-    {
-        if let Some(path) = dataset["data"].as_str().filter(|p| is_local(p)) {
-            dataset["data"] = files.data(path)?;
-        }
+fn plan(path: &str, base: &BaseArgs, args: &EvalArgs) -> Result<Plan> {
+    let mut job = read_yaml_object_source(&format!("@{path}"), path)?;
+    if let Some(limit) = args.max_concurrency {
+        job.insert("n_concurrent_trials".into(), json!(limit));
     }
-    for score in job
-        .get_mut("scores")
-        .and_then(Value::as_array_mut)
-        .context("expected scores in eval YAML")?
-    {
-        files.code(score, "code")?;
-    }
-    if let Some(services) = job
-        .pointer_mut("/world/services")
-        .and_then(Value::as_object_mut)
-    {
-        for binding in services.values_mut() {
-            if let Some(service) = binding.get_mut("service") {
-                files.code(service, "source")?;
-            }
-            let Some(seed) = binding.get_mut("seed") else {
-                continue;
-            };
-            files.code(seed, "transform")?;
-            let Some(fields) = seed.as_object_mut() else {
-                continue;
-            };
-            let Some(Value::String(source)) = fields.get("source") else {
-                continue;
-            };
-            if is_local(source) {
-                fields.insert(
-                    "source".into(),
-                    json!({"type": "inline", "items": files.data(source)?}),
-                );
-            } else if source.starts_with("https://") {
-                fields.insert("source".into(), json!({"type": "url", "url": source}));
-            } else if source.starts_with("braintrust://datasets/")
-                && !fields.contains_key("dataset")
-            {
-                fields.insert("dataset".into(), Value::String(source.clone()));
-                fields.remove("source");
-            } else {
-                bail!("invalid seed source: {source}");
-            }
-        }
-    }
-    Ok(job)
+    let python = resolve_python_interpreter(None, &[])
+        .context("Activate a Python environment with harbor==0.30.0 installed")?;
+    let mut child = Command::new(python)
+        .args(["-I", "-c", include_str!("../../scripts/harbor_plan.py")])
+        .args(&base.project)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("Cannot start the Harbor planner")?;
+    let sent = serde_json::to_writer(child.stdin.take().unwrap(), &job);
+    let output = child.wait_with_output()?;
+    ensure!(
+        output.status.success(),
+        "Cannot plan {path}: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    sent?;
+    Ok(serde_json::from_slice(&output.stdout)?)
 }
 
 pub(super) async fn run(base: &BaseArgs, args: &EvalArgs, files: &[String]) -> Result<()> {
@@ -123,31 +70,96 @@ pub(super) async fn run(base: &BaseArgs, args: &EvalArgs, files: &[String]) -> R
         bail!("pass one hosted eval YAML file at a time")
     };
     ensure!(
-        !args.no_send_logs,
-        "hosted YAML evals cannot run with --no-send-logs"
+        !(args.no_send_logs
+            || args.watch
+            || args.dev
+            || args.runner.is_some()
+            || args.language.is_some()
+            || args.num_workers.is_some()
+            || args.no_auto_instrumentation
+            || args.terminate_on_failure
+            || args.first.is_some()
+            || args.sample.is_some()
+            || args.sample_seed.is_some()
+            || !args.filter.is_empty()
+            || !args.param.is_empty()
+            || !args.matrix_param.is_empty()
+            || !args.extra_args.is_empty()),
+        "hosted YAML evals support --project, --max-concurrency, --list and --jsonl"
     );
-    ensure!(
-        !(args.watch || args.dev || args.runner.is_some() || args.language.is_some()
-        || args.num_workers.is_some() || args.no_auto_instrumentation || args.terminate_on_failure
-        || args.first.is_some() || args.sample.is_some() || !args.filter.is_empty()
-        || !args.param.is_empty() || !args.matrix_param.is_empty() || !args.extra_args.is_empty()),
-        "hosted YAML evals support --project, --max-concurrency, --list and --jsonl; configure other options in the YAML"
-    );
-    let mut job = load(path)?;
+    let plan = plan(path, base, args)?;
     if args.list {
-        println!("{}", job["job_name"].as_str().context("missing job_name")?);
+        for experiment in plan.experiments {
+            println!("{}", experiment.name);
+        }
         return Ok(());
-    }
-    if let Some(project) = &base.project {
-        job["project"] = json!(project);
-    }
-    if let Some(limit) = args.max_concurrency {
-        job["n_concurrent_trials"] = json!(limit);
     }
     let ctx = login(base).await?;
     let client = ApiClient::new(&ctx)?;
-    let mut events = client.eval_job(job).await?;
-    let mut ui = EvalUi::new(args.jsonl, false, base.verbose, ctx.profile);
+    let project = get_project_by_name(&client, &plan.project)
+        .await?
+        .with_context(|| format!("Project '{}' not found", plan.project))?;
+    let project_id = project.id.to_string();
+    let datasets: HashMap<_, _> = list_datasets(&client, &project_id)
+        .await?
+        .into_iter()
+        .map(|d| (d.name, d.id.to_string()))
+        .collect();
+    let mut heads = HashMap::new();
+    for (name, pinned) in plan
+        .experiments
+        .iter()
+        .map(|e| (&e.dataset, e.version.is_some()))
+        .chain(plan.world.iter().map(|w| (&w.dataset, false)))
+    {
+        let id = datasets
+            .get(name)
+            .with_context(|| format!("Dataset '{name}' not found in {}", plan.project))?;
+        if !pinned && !heads.contains_key(name) {
+            let head = get_dataset_head_xact_id(&client, id)
+                .await?
+                .with_context(|| format!("Dataset '{name}' has no rows"))?;
+            heads.insert(name.clone(), head);
+        }
+    }
+    let world = plan.world.map(|w| {
+        json!({
+            "type": "braintrust_world_ref",
+            "dataset_id": datasets[&w.dataset],
+            "row_id": w.row_id,
+            "version": heads[&w.dataset],
+        })
+    });
+    for experiment in plan.experiments {
+        let mut task = experiment.task;
+        if let Some(world) = &world {
+            task["world"] = world.clone();
+        }
+        let data = json!({
+            "dataset_id": datasets[&experiment.dataset],
+            "dataset_version": experiment.version.as_ref().unwrap_or_else(|| &heads[&experiment.dataset]),
+        });
+        let request = serde_json::from_value(json!({
+            "project_id": project_id,
+            "experiment_name": experiment.name,
+            "data": data,
+            "task": {"inline_function": task},
+            "scores": plan.scores,
+            "trial_count": plan.trial_count,
+            "max_concurrency": plan.max_concurrency,
+            "metadata": {"job_name": plan.job_name, "agent": task, "data": data},
+            "stream": true,
+        }))?;
+        let mut ui = EvalUi::new(args.jsonl, false, base.verbose, ctx.profile.clone());
+        launch(&client, request, &mut ui)
+            .await
+            .map_err(|err| anyhow::anyhow!("Failed to run '{}': {err:#}", experiment.name))?;
+    }
+    Ok(())
+}
+
+async fn launch(client: &ApiClient, request: RunEval, ui: &mut EvalUi) -> Result<()> {
+    let mut events = client.generated().eval_launch_sse(request).await?;
     let mut summarized = false;
     while let Some(event) = events.try_next().await? {
         let Some(event) = parse_sse_event(&event.event, event.data)? else {
@@ -160,6 +172,7 @@ pub(super) async fn run(base: &BaseArgs, args: &EvalArgs, files: &[String]) -> R
                     summarized,
                     "hosted eval finished without an experiment summary"
                 );
+                ui.handle(event);
                 return Ok(());
             }
             EvalEvent::Summary(_) => summarized = true,

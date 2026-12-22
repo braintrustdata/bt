@@ -132,7 +132,7 @@ struct QueryLint {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-struct FreshnessState {
+pub(crate) struct FreshnessState {
     #[serde(default)]
     pub last_considered_xact_id: Option<String>,
     #[serde(default)]
