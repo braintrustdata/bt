@@ -3365,9 +3365,14 @@ fn handle_sse_event(event: Option<String>, data: String, tx: &mpsc::UnboundedSen
             }
         }
         "summary" => {
-            if let Ok(summary) = serde_json::from_str::<ExperimentSummary>(&data) {
-                let _ = tx.send(EvalEvent::Summary(summary));
-            }
+            let event = match serde_json::from_str::<ExperimentSummary>(&data) {
+                Ok(summary) => EvalEvent::Summary(summary),
+                Err(error) => EvalEvent::Console {
+                    stream: "stderr".into(),
+                    message: format!("Warning: could not parse eval runner summary: {error}"),
+                },
+            };
+            let _ = tx.send(event);
         }
         "progress" => {
             if let Ok(progress) = serde_json::from_str::<SseProgressEventData>(&data) {
@@ -6015,6 +6020,27 @@ mod tests {
             }
             other => panic!("unexpected event: {other:?}"),
         }
+    }
+
+    #[test]
+    fn handle_sse_event_warns_about_an_invalid_summary_and_keeps_reading() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        handle_sse_event(
+            Some("summary".into()),
+            r#"{"projectName":"Test","experimentName":"Example","scores":null}"#.into(),
+            &tx,
+        );
+        handle_sse_event(Some("done".into()), String::new(), &tx);
+
+        assert!(matches!(
+            rx.try_recv().expect("parse warning"),
+            EvalEvent::Console { stream, message }
+                if stream == "stderr" && message.starts_with("Warning: could not parse eval runner summary:")
+        ));
+        assert!(matches!(
+            rx.try_recv().expect("done event"),
+            EvalEvent::Done
+        ));
     }
 
     #[test]
