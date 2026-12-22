@@ -143,7 +143,7 @@ pub(super) async fn run(base: &BaseArgs, args: &EvalArgs, files: &[String]) -> R
             "project_id": project_id,
             "experiment_name": experiment.name,
             "data": data,
-            "task": {"inline_function": {"type": "agent_turn", "config": config}},
+            "task": {"inline_function": {"type": "agent_task", "config": config}},
             "scores": plan.scores,
             "trial_count": plan.trial_count,
             "max_concurrency": plan.max_concurrency,
