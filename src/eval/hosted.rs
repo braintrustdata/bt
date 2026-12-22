@@ -30,7 +30,7 @@ struct Experiment {
     name: String,
     dataset: String,
     version: Option<String>,
-    task: Value,
+    agent: Value,
 }
 
 #[derive(Deserialize)]
@@ -131,9 +131,9 @@ pub(super) async fn run(base: &BaseArgs, args: &EvalArgs, files: &[String]) -> R
         })
     });
     for experiment in plan.experiments {
-        let mut task = experiment.task;
+        let mut config = json!({"agent": experiment.agent});
         if let Some(world) = &world {
-            task["world"] = world.clone();
+            config["world"] = world.clone();
         }
         let data = json!({
             "dataset_id": datasets[&experiment.dataset],
@@ -143,11 +143,11 @@ pub(super) async fn run(base: &BaseArgs, args: &EvalArgs, files: &[String]) -> R
             "project_id": project_id,
             "experiment_name": experiment.name,
             "data": data,
-            "task": {"inline_function": task},
+            "task": {"inline_function": {"type": "agent_turn", "config": config}},
             "scores": plan.scores,
             "trial_count": plan.trial_count,
             "max_concurrency": plan.max_concurrency,
-            "metadata": {"job_name": plan.job_name, "agent": task, "data": data},
+            "metadata": {"job_name": plan.job_name, "agent": experiment.agent, "world": world, "data": data},
             "stream": true,
         }))?;
         let mut ui = EvalUi::new(args.jsonl, false, base.verbose, ctx.profile.clone());

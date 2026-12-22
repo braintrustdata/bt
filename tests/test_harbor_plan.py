@@ -29,7 +29,7 @@ class HostedHarborTest(unittest.TestCase):
         self.assertEqual(result["scores"], [{"project_name": "test-override", "slug": "test-score"}])
         experiments = result["experiments"]
         self.assertCountEqual(
-            [(e["dataset"], e["version"], e["task"].get("agent_slug")) for e in experiments],
+            [(e["dataset"], e["version"], e["agent"].get("slug")) for e in experiments],
             [
                 ("test-questions", "123", None),
                 ("test-questions", "123", "test-agent"),
