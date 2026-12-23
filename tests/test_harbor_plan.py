@@ -1,10 +1,12 @@
 import json
+import os
+import subprocess
 import tarfile
 import tempfile
 from pathlib import Path
 import unittest
 
-from scripts.harbor_plan import plan
+from scripts.harbor_plan import SCORE, plan
 
 
 class HostedHarborTest(unittest.TestCase):
@@ -75,6 +77,32 @@ class HostedHarborTest(unittest.TestCase):
             config = result["scorer"]["inline_function"]["config"]["build"]
             with tarfile.open(config["build"]["path"]) as archive:
                 self.assertEqual(archive.getnames(), ["Dockerfile"])
+
+    @unittest.skipIf(os.name == "nt", "Linux scorer runs under bash")
+    def test_verifier_uses_written_rewards_even_after_nonzero_exit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / "test.sh"
+            archive = root / "tests.tgz"
+            command = SCORE.replace("/tests", "./tests").replace("/logs/verifier", "./logs/verifier")
+            for body, expected in (
+                ("echo 0 > ./logs/verifier/reward.txt; exit 1", {"reward": 0}),
+                ("echo 0 > ./logs/verifier/reward.txt; echo '{\"quality\":1}' > ./logs/verifier/reward.json", {"quality": 1}),
+                ("exit 0", None),
+                ("exit 2", None),
+            ):
+                with self.subTest(body=body):
+                    script.write_text("#!/bin/bash\n" + body)
+                    with tarfile.open(archive, "w:gz") as bundle:
+                        bundle.add(script, arcname="test.sh")
+                    result = subprocess.run(
+                        ["bash", "-c", command], cwd=root, input=archive.read_bytes(), capture_output=True,
+                    )
+                    if expected is None:
+                        self.assertNotEqual(result.returncode, 0)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(json.loads(result.stdout), expected)
 
     def test_filters_intersect_before_downloading_harbor_tasks(self):
         job = {

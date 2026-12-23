@@ -84,17 +84,18 @@ def agent_config(agent):
 SCORE = """set -eo pipefail
 mkdir -p /tests /logs/verifier
 tar -xzf - -C /tests
+rm -f /logs/verifier/{reward.txt,reward.json,ctrf.json}
+chmod +x /tests/test.sh
+status=0
+/tests/test.sh >/logs/verifier/test-stdout.txt 2>&1 || status=$?
 cd /logs/verifier
-rm -f reward.txt reward.json ctrf.json
-cd - >/dev/null
-bash /tests/test.sh >/logs/verifier/stdout.txt 2>&1 || { tail -25 /logs/verifier/stdout.txt >&2; exit 1; }
-cd /logs/verifier
-if test -s reward.txt; then
-    printf '{"reward":%s}' "$(cat reward.txt)"
-elif test -s reward.json; then
+if test -f reward.json; then
     cat reward.json
+elif test -f reward.txt; then
+    printf '{"reward":%s}' "$(cat reward.txt)"
 else
-    tail -25 stdout.txt >&2
+    echo "Scorer exited $status without a reward" >&2
+    tail -25 test-stdout.txt >&2
     exit 1
 fi
 """
