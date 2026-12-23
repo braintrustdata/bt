@@ -12,7 +12,7 @@ use braintrust_sdk_rust::api::{types::RunEval, GeneratedClient};
 use futures_util::TryStreamExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{hash_map::Entry, HashMap};
 use std::process::{Command, Stdio};
 
 #[derive(Deserialize)]
@@ -34,9 +34,20 @@ struct Experiment {
 }
 
 #[derive(Deserialize)]
-struct World {
-    dataset: String,
-    row_id: String,
+#[serde(untagged)]
+enum World {
+    Saved { dataset: String, row_id: String },
+    Inline(Value),
+}
+
+#[derive(Deserialize)]
+struct RegisteredAgent {
+    id: uuid::Uuid,
+}
+
+#[derive(Deserialize)]
+struct PreparedWorld {
+    binding: String,
 }
 
 fn harbor_python(files: &[String]) -> Result<Command> {
@@ -117,7 +128,7 @@ pub(super) async fn run(base: &BaseArgs, args: &EvalArgs, files: &[String]) -> R
             || !args.extra_args.is_empty()),
         "hosted YAML evals support --project, --max-concurrency, --list and --jsonl"
     );
-    let plan = plan(files, args)?;
+    let mut plan = plan(files, args)?;
     if args.list {
         for experiment in plan.experiments {
             println!("{}", experiment.name);
@@ -160,19 +171,65 @@ pub(super) async fn run(base: &BaseArgs, args: &EvalArgs, files: &[String]) -> R
             heads.insert(name.clone(), head);
         }
     }
-    let world = if let Some(w) = plan.world {
-        let id = dataset_id(&w.dataset)?;
-        let version = get_dataset_row_xact_id(&client, id, &w.row_id)
-            .await?
-            .with_context(|| format!("Row '{}' not found in '{}'", w.row_id, w.dataset))?;
-        Some(json!({
-            "object_type": "dataset",
-            "object_id": id,
-            "id": w.row_id,
-            "_xact_id": version,
-        }))
-    } else {
-        None
+    let mut agents = HashMap::new();
+    for experiment in &mut plan.experiments {
+        if let Some(source) = experiment.agent.get("sandbox") {
+            let id = match agents.entry(source.clone()) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => {
+                    let registered: RegisteredAgent = client
+                        .post(
+                            &format!("/v1/project/{project_id}/agent/repository"),
+                            source,
+                        )
+                        .await
+                        .context("Cannot register repository agent")?;
+                    *entry.insert(registered.id)
+                }
+            };
+            experiment.agent = json!({"id": id});
+        }
+    }
+    let world = match plan.world {
+        Some(World::Saved { dataset, row_id }) => {
+            let id = dataset_id(&dataset)?;
+            let version = get_dataset_row_xact_id(&client, id, &row_id)
+                .await?
+                .with_context(|| format!("Row '{row_id}' not found in '{dataset}'"))?;
+            Some(json!({
+                "object_type": "dataset",
+                "object_id": id,
+                "id": row_id,
+                "_xact_id": version,
+            }))
+        }
+        Some(World::Inline(mut world)) => {
+            let services = world["services"]
+                .as_object_mut()
+                .context("Missing World services")?;
+            for service in services.values_mut() {
+                let Some(seed) = service.get_mut("seed").and_then(Value::as_object_mut) else {
+                    continue;
+                };
+                if let Some(Value::String(dataset)) = seed.remove("dataset") {
+                    let mut source =
+                        json!({"type": "dataset", "dataset_id": dataset_id(&dataset)?});
+                    if let Some(filter) = seed.remove("filter") {
+                        source["filter"] = filter;
+                    }
+                    seed.insert("source".into(), source);
+                }
+            }
+            let prepared: PreparedWorld = client
+                .post(
+                    &format!("/v1/project/{project_id}/world/prepare"),
+                    &json!({"world": world}),
+                )
+                .await
+                .context("Cannot prepare inline World")?;
+            Some(json!({"binding": prepared.binding}))
+        }
+        None => None,
     };
     let stream_client = client.streaming()?;
     for experiment in plan.experiments {
