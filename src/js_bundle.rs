@@ -123,6 +123,7 @@ pub(crate) fn run_node_metadata_runner(
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum SwcBundleTarget {
     Discovery,
+    HostedEval,
     Browser,
     QuickJs,
 }
@@ -141,7 +142,7 @@ struct SwcResolver {
 impl SwcResolver {
     fn new(target: SwcBundleTarget, virtual_modules: &'static [VirtualModule]) -> Self {
         let target_env = match target {
-            SwcBundleTarget::Discovery => SwcTargetEnv::Node,
+            SwcBundleTarget::Discovery | SwcBundleTarget::HostedEval => SwcTargetEnv::Node,
             SwcBundleTarget::Browser | SwcBundleTarget::QuickJs => SwcTargetEnv::Browser,
         };
         Self {
@@ -313,7 +314,12 @@ pub(crate) fn swc_bundle_js_module(
         loader,
         resolver,
         SwcBundlerConfig {
-            module: ModuleType::Iife,
+            module: match target {
+                SwcBundleTarget::HostedEval => ModuleType::Es,
+                SwcBundleTarget::Discovery
+                | SwcBundleTarget::Browser
+                | SwcBundleTarget::QuickJs => ModuleType::Iife,
+            },
             ..Default::default()
         },
         Box::new(SwcHook),
