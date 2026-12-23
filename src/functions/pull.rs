@@ -1123,7 +1123,7 @@ fn render_project_file_ts(
         serde_json::to_string(file_name)?
     ));
 
-    out.push_str("import braintrust from \"braintrust\";\n\n");
+    out.push_str("import * as braintrust from \"braintrust\";\n\n");
     out.push_str("const project = braintrust.projects.create({\n");
     out.push_str(&format!("  id: {},\n", serde_json::to_string(project_id)?));
     out.push_str(&format!(
@@ -1909,6 +1909,7 @@ mod tests {
         )
         .expect("rendered");
 
+        assert!(rendered.contains("import * as braintrust from \"braintrust\";"));
         assert!(rendered.contains("const project = braintrust.projects.create({"));
         assert!(rendered.contains("  id: \"638729dd-2774-5508-826c-288c6882afc4\","));
         assert!(rendered.contains("  name: \"woohoo\","));
