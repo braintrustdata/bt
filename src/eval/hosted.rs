@@ -5,7 +5,7 @@ use crate::datasets::api::{get_dataset_head_xact_id, get_dataset_row_xact_id, li
 use crate::functions::is_likely_function_id;
 use crate::http::ApiClient;
 use crate::project_context::resolve_required_project;
-use crate::python_runner::resolve_python_interpreter;
+use crate::python_runner::find_binary_in_path;
 use crate::utils::read_yaml_object_source;
 use anyhow::{bail, ensure, Context, Result};
 use braintrust_sdk_rust::api::types::RunEval;
@@ -39,14 +39,48 @@ struct World {
     row_id: String,
 }
 
-fn plan(path: &str, args: &EvalArgs) -> Result<Plan> {
+fn harbor_python(files: &[String]) -> Result<Command> {
+    const VERSION: &str = "0.30.0";
+    if let Some(python) = super::resolve_eval_python(None, files) {
+        let version = Command::new(&python)
+            .args([
+                "-I",
+                "-c",
+                "from importlib.metadata import version; print(version('harbor'))",
+            ])
+            .output()
+            .with_context(|| format!("Cannot run {}", python.display()))?;
+        if version.status.success() && version.stdout.trim_ascii() == VERSION.as_bytes() {
+            return Ok(Command::new(python));
+        }
+    }
+
+    let uv = find_binary_in_path(&["uv"]).with_context(|| {
+        format!("Install uv or install harbor=={VERSION} in your Python environment to run hosted evals")
+    })?;
+    let mut command = Command::new(uv);
+    command.args([
+        "run",
+        "--no-project",
+        "--isolated",
+        "--python",
+        "3.12",
+        "--with",
+        &format!("harbor=={VERSION}"),
+        "python",
+    ]);
+    Ok(command)
+}
+
+fn plan(files: &[String], args: &EvalArgs) -> Result<Plan> {
+    let [path] = files else {
+        bail!("pass one hosted eval YAML file at a time")
+    };
     let mut job = read_yaml_object_source(&format!("@{path}"), path)?;
     if let Some(limit) = args.max_concurrency {
         job.insert("n_concurrent_trials".into(), json!(limit));
     }
-    let python = resolve_python_interpreter(None, &[])
-        .context("Activate a Python environment with harbor==0.30.0 installed")?;
-    let mut child = Command::new(python)
+    let mut child = harbor_python(files)?
         .args(["-I", "-c", include_str!("../../scripts/harbor_plan.py")])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -65,9 +99,6 @@ fn plan(path: &str, args: &EvalArgs) -> Result<Plan> {
 }
 
 pub(super) async fn run(base: &BaseArgs, args: &EvalArgs, files: &[String]) -> Result<()> {
-    let [path] = files else {
-        bail!("pass one hosted eval YAML file at a time")
-    };
     ensure!(
         !(args.no_send_logs
             || args.watch
@@ -86,7 +117,7 @@ pub(super) async fn run(base: &BaseArgs, args: &EvalArgs, files: &[String]) -> R
             || !args.extra_args.is_empty()),
         "hosted YAML evals support --project, --max-concurrency, --list and --jsonl"
     );
-    let plan = plan(path, args)?;
+    let plan = plan(files, args)?;
     if args.list {
         for experiment in plan.experiments {
             println!("{}", experiment.name);

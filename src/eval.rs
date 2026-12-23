@@ -2876,12 +2876,7 @@ fn build_python_command(
     runner: &Path,
     files: &[String],
 ) -> Result<Command> {
-    let search_roots = python_runner_search_roots(files);
-    let Some(python) = python_runner::resolve_python_interpreter_for_roots(
-        runner_override,
-        PYTHON_INTERPRETER_ENV_OVERRIDES,
-        &search_roots,
-    ) else {
+    let Some(python) = resolve_eval_python(runner_override, files) else {
         anyhow::bail!(
             "No Python interpreter found. Please install python, create a virtualenv, or pass --runner."
         );
@@ -3068,7 +3063,7 @@ fn collect_go_static_dependencies(files: &[String]) -> Result<Vec<PathBuf>> {
     normalize_watch_paths(paths)
 }
 
-fn python_runner_search_roots(files: &[String]) -> Vec<PathBuf> {
+fn resolve_eval_python(runner_override: Option<&str>, files: &[String]) -> Option<PathBuf> {
     let mut search_roots = Vec::new();
     if let Ok(cwd) = std::env::current_dir() {
         search_roots.push(cwd.clone());
@@ -3084,7 +3079,11 @@ fn python_runner_search_roots(files: &[String]) -> Vec<PathBuf> {
             }
         }
     }
-    search_roots
+    python_runner::resolve_python_interpreter_for_roots(
+        runner_override,
+        PYTHON_INTERPRETER_ENV_OVERRIDES,
+        &search_roots,
+    )
 }
 
 fn find_js_runner_binary(files: &[String]) -> Option<PathBuf> {

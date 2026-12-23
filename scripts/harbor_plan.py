@@ -2,15 +2,8 @@
 
 import json
 import sys
-from importlib.metadata import PackageNotFoundError, version
 from urllib.parse import unquote, urlsplit
 from uuid import UUID, uuid4
-
-try:
-    if version("harbor") != "0.30.0":
-        raise SystemExit("Hosted evals require harbor==0.30.0 in the active Python environment")
-except PackageNotFoundError:
-    raise SystemExit("Install harbor==0.30.0 in the active Python environment")
 
 from harbor.job_plan import JobPlan
 from harbor.models.job.config import JobConfig
