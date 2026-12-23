@@ -16,6 +16,7 @@ mod create;
 mod delete;
 mod list;
 mod pipeline;
+pub(crate) use pipeline::materialize_deferred_attachments;
 mod records;
 mod snapshots;
 mod update;

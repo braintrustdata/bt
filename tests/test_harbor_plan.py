@@ -1,9 +1,93 @@
+import json
+import tarfile
+import tempfile
+from pathlib import Path
 import unittest
 
 from scripts.harbor_plan import plan
 
 
 class HostedHarborTest(unittest.TestCase):
+    def test_registry_filter_and_local_task_package_the_same_verifier(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            task = root / "selected"
+            (task / "tests").mkdir(parents=True)
+            (task / "instruction.md").write_text("Report the available files.")
+            (task / "task.toml").write_text(
+                'version = "1.0"\n[environment]\ndocker_image = "test/image:1"\n'
+                '[agent]\ntimeout_sec = 60\n[verifier]\ntimeout_sec = 20\n'
+            )
+            (task / "tests/test.sh").write_text("test -f /tmp/files")
+            (task / "tests/fixture.bin").write_bytes(bytes(range(256)))
+            (task / "solution").mkdir()
+            (task / "solution/solve.sh").write_text("ls > /tmp/files")
+            (root / "registry.json").write_text(json.dumps([{
+                "name": "example", "version": "1", "description": "test",
+                "tasks": [
+                    {"name": "unselected", "path": str(root / "unselected")},
+                    {"name": "selected", "path": str(task)},
+                ],
+            }]))
+            dataset = {"name": "example", "version": "1", "registry_path": "registry.json"}
+            for source, filters in (
+                ({"tasks": [{"path": "selected"}]}, []),
+                ({"datasets": [{**dataset, "task_names": ["selected"]}]}, []),
+                ({"datasets": [dataset]}, [{"path": ["input", "id"], "pattern": "^selected$"}]),
+            ):
+                result = plan({
+                    "schema_version": 2, "agents": [{"name": "codex", "model_name": "test-model"}],
+                    "n_samples": 2, "n_concurrent_trials": 1, **source,
+                }, job_dir=root, filters=filters, artifacts=root)
+                self.assertEqual(result["trial_count"], 2)
+                self.assertEqual(result["max_concurrency"], 1)
+                row, = result["rows"]
+                task_data = row["input"]
+                self.assertEqual(task_data["id"], "selected")
+                self.assertEqual(list(result["scorer"]["inline_function"]["config"]), ["selected"])
+                scorer = result["scorer"]["inline_function"]["config"]["selected"]
+                self.assertEqual(task_data["question"], "Report the available files.")
+                self.assertEqual(scorer["image"], "test/image:1")
+                self.assertEqual(scorer["timeout_ms"], 20000)
+                with tarfile.open(scorer["files"]["path"]) as bundle:
+                    self.assertEqual(set(bundle.getnames()), {"test.sh", "fixture.bin"})
+                    self.assertEqual(bundle.extractfile("fixture.bin").read(), bytes(range(256)))
+
+    def test_build_context_does_not_include_tests_or_solution(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            task = root / "build"
+            for directory in ("tests", "environment", "solution"):
+                (task / directory).mkdir(parents=True)
+            (task / "task.toml").write_text('version = "1.0"\n')
+            (task / "instruction.md").write_text("Run the program")
+            (task / "environment/Dockerfile").write_text("FROM scratch")
+            (task / "tests/test.sh").write_text("exit 0")
+            (task / "solution/solve.sh").write_text("exit 0")
+            job = {"schema_version": 2, "agents": [{"name": "codex"}], "tasks": [{"path": "build"}]}
+            result = plan(job, job_dir=root, artifacts=root)
+            self.assertIn("build", result["scorer"]["inline_function"]["config"]["build"])
+            (task / "task.toml").write_text('version = "1.0"\n[environment]\ndocker_image = "test/image:1"\n')
+            result = plan(job, job_dir=root, artifacts=root)
+            self.assertEqual(result["scorer"]["inline_function"]["config"]["build"]["image"], "test/image:1")
+            job["environment"] = {"force_build": True}
+            result = plan(job, job_dir=root, artifacts=root)
+            config = result["scorer"]["inline_function"]["config"]["build"]
+            with tarfile.open(config["build"]["path"]) as archive:
+                self.assertEqual(archive.getnames(), ["Dockerfile"])
+
+    def test_filters_intersect_before_downloading_harbor_tasks(self):
+        job = {
+            "schema_version": 2,
+            "agents": [{"name": "codex"}],
+            "tasks": [{"path": "alpha"}, {"path": "beta"}],
+        }
+        with self.assertRaisesRegex(ValueError, "No Harbor tasks matched"):
+            plan(job, filters=[
+                {"path": ["input", "id"], "pattern": "^a"},
+                {"path": ["input", "id"], "pattern": "^b"},
+            ])
+
     def setUp(self):
         self.job = {
             "schema_version": 2,

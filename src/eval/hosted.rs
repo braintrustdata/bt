@@ -21,6 +21,8 @@ use std::process::{Command, Stdio};
 #[derive(Deserialize)]
 struct Plan {
     job_name: String,
+    rows: Option<Vec<Value>>,
+    scorer: Option<Value>,
     experiments: Vec<Experiment>,
     scores: Vec<Score>,
     trial_count: usize,
@@ -177,19 +179,32 @@ fn harbor_python(files: &[String]) -> Result<Command> {
     Ok(command)
 }
 
-fn plan(path: &str, files: &[String], args: &EvalArgs) -> Result<Plan> {
-    let mut job = read_yaml_object_source(&format!("@{path}"), path)?;
+fn plan(path: &str, files: &[String], args: &EvalArgs, artifacts: &Path) -> Result<Plan> {
+    let mut job = if std::path::Path::new(path)
+        .file_name()
+        .is_some_and(|n| n == "task.toml")
+    {
+        serde_json::from_value(json!({
+            "schema_version": 2, "job_name": "Harbor", "tasks": [{"path": "."}],
+            "agents": [{"name": "codex"}], "n_concurrent_trials": 1
+        }))?
+    } else {
+        read_yaml_object_source(&format!("@{path}"), path)?
+    };
     if let Some(limit) = args.max_concurrency {
         job.insert("n_concurrent_trials".into(), json!(limit));
     }
+    let filters = super::parse_eval_filter_expressions(&args.filter)?;
     let mut child = harbor_python(files)?
         .args(["-I", "-c", include_str!("../../scripts/harbor_plan.py")])
+        .arg(path)
+        .arg(artifacts)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .context("Cannot start the Harbor planner")?;
-    let sent = serde_json::to_writer(child.stdin.take().unwrap(), &job);
+    let sent = serde_json::to_writer(child.stdin.take().unwrap(), &(job, filters));
     let output = child.wait_with_output()?;
     ensure!(
         output.status.success(),
@@ -213,16 +228,16 @@ pub(super) async fn run(base: &BaseArgs, args: &EvalArgs, files: &[String]) -> R
             || args.first.is_some()
             || args.sample.is_some()
             || args.sample_seed.is_some()
-            || !args.filter.is_empty()
             || !args.param.is_empty()
             || !args.matrix_param.is_empty()
             || !args.extra_args.is_empty()),
-        "hosted YAML evals support --project, --max-concurrency, --list and --jsonl"
+        "hosted evals support --project, --max-concurrency, --list, --jsonl and --filter for Harbor tasks"
     );
     let [path] = files else {
         bail!("pass one hosted eval YAML file at a time")
     };
-    let plan = plan(path, files, args)?;
+    let artifacts = tempfile::tempdir()?;
+    let plan = plan(path, files, args, artifacts.path())?;
     let file = dunce::canonicalize(path)?;
     let dir = file.parent().context("Missing eval directory")?;
     let repo = GitRepo::discover_from(dir);
@@ -284,9 +299,17 @@ pub(super) async fn run(base: &BaseArgs, args: &EvalArgs, files: &[String]) -> R
             score["project_name"] = json!(project.name);
         }
     }
+    if let Some(scorer) = plan.scorer {
+        scores.extend(
+            crate::datasets::materialize_deferred_attachments(vec![scorer], &client, None).await?,
+        );
+    }
+    let task_data = plan.rows.map(|rows| json!({"data": rows}));
     let project_id = project.id.to_string();
     let mut saved_data = HashMap::new();
-    if !saved_worlds.is_empty() || plan.experiments.iter().any(|e| e.path.is_none()) {
+    if task_data.is_none()
+        && (!saved_worlds.is_empty() || plan.experiments.iter().any(|e| e.path.is_none()))
+    {
         let datasets: HashMap<_, _> = list_datasets(&client, &project_id)
             .await?
             .into_iter()
@@ -327,10 +350,12 @@ pub(super) async fn run(base: &BaseArgs, args: &EvalArgs, files: &[String]) -> R
         let world = experiment.world.as_ref().map(|source| &worlds[source]);
         let data = match &experiment.path {
             Some(path) => &local_data[path],
-            None => &saved_data[&(&experiment.dataset, &experiment.version)],
+            None => task_data
+                .as_ref()
+                .unwrap_or_else(|| &saved_data[&(&experiment.dataset, &experiment.version)]),
         };
         let mut metadata = json!({"job_name": plan.job_name, "agent": experiment.agent});
-        if experiment.path.is_none() {
+        if task_data.is_none() && experiment.path.is_none() {
             metadata["data"] = data.clone();
         }
         if matches!(experiment.world, Some(World::Saved { .. })) {

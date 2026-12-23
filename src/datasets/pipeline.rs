@@ -1536,7 +1536,7 @@ fn contains_deferred_attachment(value: &Value) -> bool {
     }
 }
 
-async fn materialize_deferred_attachments(
+pub(crate) async fn materialize_deferred_attachments(
     mut rows: Vec<Value>,
     client: &ApiClient,
     base_dir: Option<&Path>,
