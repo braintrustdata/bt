@@ -48,6 +48,18 @@ impl ApiClient {
             BT_USER_AGENT,
         )?))
     }
+    pub fn streaming(&self) -> Result<braintrust_sdk_rust::api::GeneratedClient> {
+        let http = build_http_client_from_builder(
+            reqwest::Client::builder()
+                .connect_timeout(DEFAULT_HTTP_TIMEOUT)
+                .read_timeout(Duration::from_secs(300))
+                .redirect(reqwest::redirect::Policy::none()),
+        )?;
+        Ok(braintrust_sdk_rust::api::GeneratedClient::with_client(http)
+            .with_base_url(self.base_url())
+            .with_api_key(self.api_key()))
+    }
+
     pub fn with_options(&self, options: OperationOptions) -> Self {
         Self(self.0.with_options(options))
     }

@@ -8,7 +8,7 @@ use crate::project_context::resolve_required_project;
 use crate::python_runner::find_binary_in_path;
 use crate::utils::read_yaml_object_source;
 use anyhow::{bail, ensure, Context, Result};
-use braintrust_sdk_rust::api::types::RunEval;
+use braintrust_sdk_rust::api::{types::RunEval, GeneratedClient};
 use futures_util::TryStreamExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -174,6 +174,7 @@ pub(super) async fn run(base: &BaseArgs, args: &EvalArgs, files: &[String]) -> R
     } else {
         None
     };
+    let stream_client = client.streaming()?;
     for experiment in plan.experiments {
         let data = json!({
             "dataset_id": datasets[&experiment.dataset],
@@ -194,15 +195,15 @@ pub(super) async fn run(base: &BaseArgs, args: &EvalArgs, files: &[String]) -> R
             "stream": true,
         }))?;
         let mut ui = EvalUi::new(args.jsonl, false, base.verbose, ctx.profile.clone());
-        launch(&client, request, &mut ui)
+        launch(&stream_client, request, &mut ui)
             .await
             .map_err(|err| anyhow::anyhow!("Failed to run '{}': {err:#}", experiment.name))?;
     }
     Ok(())
 }
 
-async fn launch(client: &ApiClient, request: RunEval, ui: &mut EvalUi) -> Result<()> {
-    let mut events = client.generated().eval_launch_sse(request).await?;
+async fn launch(client: &GeneratedClient, request: RunEval, ui: &mut EvalUi) -> Result<()> {
+    let mut events = client.eval_launch_sse(request).await?;
     let mut summarized = false;
     while let Some(event) = events.try_next().await? {
         let Some(event) = parse_sse_event(&event.event, event.data)? else {
