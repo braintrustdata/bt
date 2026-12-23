@@ -10,7 +10,10 @@ from urllib.parse import unquote, urlsplit
 from uuid import UUID, uuid4
 
 from harbor.job_plan import JobPlan
+from harbor.models.task.config import NetworkMode, VerifierEnvironmentMode
 from harbor.models.task.task import Task
+from harbor.models.task.verifier_mode import resolve_task_verifier_mode
+from harbor.trial.network_policy import resolve_trial_network_plan
 from harbor.models.job.config import JobConfig
 from harbor.models.trial.config import TaskConfig
 from pydantic import ValidationError
@@ -119,13 +122,75 @@ def package_directory(task, directory, artifacts):
     }
 
 
-def package_task(task, task_id, revision, artifacts, force_build):
+def timeout_ms(base, job, multiplier, overrides=None):
+    if overrides is not None:
+        base = overrides.override_timeout_sec or base
+        if base is not None and overrides.max_timeout_sec is not None:
+            base = min(base, overrides.max_timeout_sec)
+    if base is None:
+        return None
+    duration = int(base * (job.timeout_multiplier if multiplier is None else multiplier) * 1000)
+    if duration < 1:
+        raise ValueError("Expected a positive trial timeout")
+    return duration
+
+
+def task_options(task, job):
+    cfg = task.config
+    env = cfg.environment
+    mode = resolve_task_verifier_mode(cfg)
+    if mode != VerifierEnvironmentMode.SHARED or cfg.verifier.collect:
+        raise ValueError(f"{task.name} requires a separate verifier environment")
+    if env.gpus or env.tpu or env.os.value != "linux":
+        raise ValueError(f"{task.name} requires unsupported hardware or operating system")
+    if env.mcp_servers or env.skills_dir or env.healthcheck or cfg.agent.user is not None or cfg.verifier.user is not None:
+        raise ValueError(f"{task.name} requires unsupported environment or user settings")
+    cpus = job.environment.override_cpus if job.environment.override_cpus is not None else env.cpus
+    if cpus is not None and (int(cpus) != cpus or not 1 <= cpus <= 255):
+        raise ValueError("Expected a positive whole number of CPUs")
+    if env.env:
+        raise ValueError(f"{task.name} requires environment variables in its task image")
+    verifier_env = {**cfg.verifier.env, **job.verifier.env}
+    if any("${" in value for value in verifier_env.values()):
+        raise ValueError("Sandbox scorer variables must be explicit values")
+    options = {
+        "artifacts": "/logs/verifier",
+        "env": verifier_env,
+        "vcpu_count": int(cpus) if cpus is not None else None,
+        "memory_mib": job.environment.override_memory_mb or env.memory_mb,
+        "workdir": env.workdir,
+        "timeout_ms": timeout_ms(cfg.verifier.timeout_sec, job, job.verifier_timeout_multiplier, job.verifier),
+        "build_timeout_ms": timeout_ms(env.build_timeout_sec, job, job.environment_build_timeout_multiplier),
+    }
+    for agent in job.agents:
+        policy = resolve_trial_network_plan(cfg, agent, job.environment, job.verifier, None, verifier_mode=mode)
+        if policy.agent_phase != policy.verifier_phase:
+            raise ValueError(f"{task.name} requires a network policy change between phases")
+        network = policy.agent_phase
+        match network.network_mode:
+            case NetworkMode.PUBLIC:
+                networking = {"type": "unrestricted"}
+            case NetworkMode.NO_NETWORK:
+                networking = {"type": "disabled"}
+            case NetworkMode.ALLOWLIST:
+                networking = {"type": "limited", "allowed_hosts": network.allowed_hosts}
+        agent_options = {
+            "agent_timeout_ms": timeout_ms(cfg.agent.timeout_sec, job, job.agent_timeout_multiplier, agent),
+            "network": networking,
+        }
+        if any(key in options and options[key] != value for key, value in agent_options.items()):
+            raise ValueError("Use separate jobs for different network policies or timeouts")
+        options.update(agent_options)
+    return {key: value for key, value in options.items() if value is not None}
+
+
+def package_task(task, task_id, revision, artifacts, job):
     if task.has_steps or not (task.paths.tests_dir / "test.sh").is_file():
         raise ValueError(f"{task.name} needs a single-step task with tests/test.sh")
     env = task.paths.environment_dir
     if any((env / name).exists() for name in ("docker-compose.yaml", "docker-compose.yml", "compose.yaml", "compose.yml")):
         raise ValueError(f"{task.name} requires Docker Compose")
-    if not force_build and task.config.environment.docker_image:
+    if not job.environment.force_build and task.config.environment.docker_image:
         source = {"image": task.config.environment.docker_image}
     elif (env / "Dockerfile").is_file():
         source = {"build": package_directory(task, env, artifacts)}
@@ -140,7 +205,7 @@ def package_task(task, task_id, revision, artifacts, force_build):
     }
     scorer = {
         "command": ["bash", "-c", SCORE],
-        "timeout_ms": int(task.config.verifier.timeout_sec * 1000),
+        **task_options(task, job),
         **source,
         "files": package_directory(task, task.paths.tests_dir, artifacts),
     }
@@ -153,10 +218,15 @@ async def plan_tasks(raw, job_dir, filters, artifacts):
         if filt["path"] != ["input", "id"]:
             raise ValueError("Harbor tasks support --filter 'input.id=REGEX'")
         patterns.append(re.compile(filt["pattern"]))
-    fields(raw, "schema_version", "job_name", "datasets", "tasks", "agents", "n_samples", "n_concurrent_trials", "environment")
-    fields(raw.get("environment", {}), "force_build")
+    fields(
+        raw, "schema_version", "job_name", "datasets", "tasks", "agents", "n_samples", "n_concurrent_trials",
+        "environment", "verifier", "timeout_multiplier", "agent_timeout_multiplier", "verifier_timeout_multiplier",
+        "environment_build_timeout_multiplier",
+    )
+    fields(raw.get("environment", {}), "force_build", "override_cpus", "override_memory_mb", "extra_allowed_hosts")
+    fields(raw.get("verifier", {}), "override_timeout_sec", "max_timeout_sec", "extra_allowed_hosts", "env")
     for agent in raw["agents"]:
-        fields(agent, "name", "model_name")
+        fields(agent, "name", "model_name", "override_timeout_sec", "max_timeout_sec", "extra_allowed_hosts")
         if agent.get("name") not in ("codex", "pi"):
             raise ValueError("Hosted Harbor tasks currently support codex and pi")
     for source in [*raw.get("tasks", []), *raw.get("datasets", [])]:
@@ -179,7 +249,7 @@ async def plan_tasks(raw, job_dir, filters, artifacts):
         if name in commands:
             raise ValueError(f"Duplicate task name: {name}")
         resolved = downloads[task_id]
-        row, commands[name] = package_task(Task(resolved.path), name, resolved.resolved_git_commit_id, artifacts, job.environment.force_build)
+        row, commands[name] = package_task(Task(resolved.path), name, resolved.resolved_git_commit_id, artifacts, job)
         rows.append(row)
     label = rows[0]["input"]["id"] if len(rows) == 1 else f"{len(rows)} tasks"
     return {

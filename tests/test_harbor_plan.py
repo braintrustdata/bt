@@ -104,6 +104,36 @@ class HostedHarborTest(unittest.TestCase):
                         self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertEqual(json.loads(result.stdout), expected)
 
+    def test_trial_settings_and_phase_timeouts_follow_harbor_precedence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tests").mkdir()
+            (root / "tests/test.sh").write_text("exit 0")
+            (root / "instruction.md").write_text("Count the rows.")
+            (root / "task.toml").write_text(
+                'version = "1.0"\n[environment]\ndocker_image = "test/image:1"\n'
+                'cpus = 2\nmemory = "1G"\nworkdir = "/task"\nallow_internet = false\n'
+                '[agent]\ntimeout_sec = 60\n[verifier]\ntimeout_sec = 20\n'
+            )
+            result = plan({
+                "schema_version": 2,
+                "agents": [{"name": "codex", "max_timeout_sec": 30}],
+                "tasks": [{"path": "."}],
+                "environment": {"override_cpus": 1},
+                "verifier": {"override_timeout_sec": 40, "env": {"CHECK": "all"}},
+                "timeout_multiplier": 2,
+                "agent_timeout_multiplier": 0.5,
+            }, job_dir=root, artifacts=root)
+            spec = next(iter(result["scorer"]["inline_function"]["config"].values()))
+            self.assertEqual(spec["env"], {"CHECK": "all"})
+            self.assertEqual(spec["vcpu_count"], 1)
+            self.assertEqual(spec["memory_mib"], 1024)
+            self.assertEqual(spec["workdir"], "/task")
+            self.assertEqual(spec["network"], {"type": "disabled"})
+            self.assertEqual(spec["agent_timeout_ms"], 15000)
+            self.assertEqual(spec["timeout_ms"], 80000)
+            self.assertEqual(spec["build_timeout_ms"], 1200000)
+
     def test_filters_intersect_before_downloading_harbor_tasks(self):
         job = {
             "schema_version": 2,
