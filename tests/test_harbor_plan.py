@@ -36,6 +36,31 @@ class HostedHarborTest(unittest.TestCase):
             ],
         )
 
+    def test_repository_and_builtin_agents_share_an_inline_world(self):
+        source = {"repository": "test-org/test-reader", "command": ["python3", "main.py"]}
+        self.job["agents"].append({"name": "test-reader", "kwargs": source})
+        service = {"name": "files", "mode": "sandboxed", "command": ["serve"], "protocol": "http", "expose": [8080]}
+        world = {"read_only": True, "services": {"files": {"service": service}}}
+        self.job["environment"]["kwargs"]["world"] = world
+        result = plan(self.job)
+        self.assertEqual(result["world"], world)
+        experiments = result["experiments"]
+        self.assertEqual(len(experiments), 6)
+        readers = [e["agent"]["sandbox"] for e in experiments if "sandbox" in e["agent"]]
+        self.assertEqual(readers, [{"name": "test-reader", **source}] * 2)
+
+    def test_inline_world_resolves_service_and_seed_references(self):
+        self.job["environment"]["kwargs"]["world"] = {
+            "read_only": True,
+            "services": {"api": {
+                "service": "braintrust://services/test-api",
+                "seed": {"dataset": "braintrust://datasets/test%20seeds"},
+            }},
+        }
+        self.assertEqual(plan(self.job)["world"]["services"]["api"], {
+            "service": "service:test-api", "seed": {"dataset": "test seeds"},
+        })
+
     def test_unsupported_harbor_settings_are_not_silently_ignored(self):
         for change in [
             {"tasks": [{"path": "."}]},
@@ -43,6 +68,9 @@ class HostedHarborTest(unittest.TestCase):
             {"agents": [{"name": "pi", "model_name": "test", "env": {"KEY": "value"}}]},
             {"environment": {"kwargs": {"world": {"services": {}}}}},
             {"environment": {"kwargs": {"project": "wrong-project"}}},
+            {"agents": [{"name": "test-reader", "kwargs": {"repository": "test-org/test-reader"}}]},
+            {"agents": [{"name": "pi", "model_name": "test", "kwargs": {"command": ["serve"]}}]},
+            {"environment": {"kwargs": {"world": {"read_only": False, "services": {"a": {}}}}}},
             {"n_samples": 0},
         ]:
             with self.subTest(change=change), self.assertRaises(ValueError):

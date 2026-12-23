@@ -38,6 +38,17 @@ def reference(uri, kind, *, row=False):
 
 
 def agent_config(agent):
+    if agent.kwargs:
+        fields(agent.kwargs, "repository", "ref", "command", "environment", "working_dir", "protocol")
+        if not agent.name or agent.name.startswith("braintrust://") or agent.name in ("codex", "pi"):
+            raise ValueError("Give a repository agent its own name")
+        command = agent.kwargs.get("command")
+        if not agent.kwargs.get("repository") or not isinstance(command, list) or not command:
+            raise ValueError("Specify repository and command in agent kwargs")
+        sandbox = {"name": agent.name, **agent.kwargs}
+        if agent.model_name is not None:
+            sandbox["model_name"] = agent.model_name
+        return {"sandbox": sandbox}
     if agent.name in ("codex", "pi"):
         if not agent.model_name or not agent.model_name.strip():
             raise ValueError("Specify model_name for a built-in agent")
@@ -49,6 +60,30 @@ def agent_config(agent):
         return {"id": str(UUID(name))}
     except ValueError:
         return {"slug": name}
+
+
+def plan_world(value):
+    if not isinstance(value, dict):
+        dataset, _, row = reference(value, "datasets", row=True)
+        return {"dataset": dataset, "row_id": row}
+
+    fields(value, "name", "read_only", "services")
+    services = value.get("services")
+    if value.get("read_only") is not True or not isinstance(services, dict) or not services:
+        raise ValueError("Inline Worlds require read_only: true and a nonempty services map")
+    for role, binding in services.items():
+        fields(binding, "service", "config", "seed")
+        service = binding.get("service")
+        if isinstance(service, str):
+            (name,) = reference(service, "services")
+            binding["service"] = f"service:{name}"
+        elif not isinstance(service, dict):
+            raise ValueError(f"Expected a service definition for {role}")
+        seed = binding.get("seed")
+        if isinstance(seed, dict) and "dataset" in seed:
+            fields(seed, "dataset", "filter", "transform")
+            (seed["dataset"],) = reference(seed["dataset"], "datasets")
+    return value
 
 
 def plan(raw):
@@ -69,7 +104,7 @@ def plan(raw):
     for dataset in raw["datasets"]:
         fields(dataset, "name", "version")
     for agent in raw["agents"]:
-        fields(agent, "name", "model_name")
+        fields(agent, "name", "model_name", "kwargs")
     env = fields(raw.get("environment", {}), "kwargs")
     fields(env.get("kwargs", {}), "world")
     verifier = fields(raw.get("verifier", {}), "kwargs")
@@ -77,8 +112,7 @@ def plan(raw):
     job = JobConfig.model_validate(raw, extra="forbid")
     world = None
     if "world" in job.environment.kwargs:
-        dataset, _, row = reference(job.environment.kwargs["world"], "datasets", row=True)
-        world = {"dataset": dataset, "row_id": row}
+        world = plan_world(job.environment.kwargs["world"])
     scores = []
     refs = job.verifier.kwargs.get("scores")
     if not isinstance(refs, list) or not refs:
@@ -94,7 +128,9 @@ def plan(raw):
     for trial in trials:
         (dataset,) = reference(trial.task.name, "datasets")
         agent = agent_config(trial.agent)
-        label = agent.get("slug") or agent.get("id") or (f"{trial.agent.name} · {trial.agent.model_name}")
+        label = agent.get("slug") or agent.get("id") or trial.agent.name
+        if trial.agent.model_name:
+            label = f"{label} · {trial.agent.model_name}"
         experiments.append(
             {
                 "name": f"{job.job_name} · {label} · {dataset}",

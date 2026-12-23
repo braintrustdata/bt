@@ -60,6 +60,26 @@ impl ApiClient {
             .with_api_key(self.api_key()))
     }
 
+    pub async fn post<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+    ) -> Result<T> {
+        let response = build_http_client_from_builder(
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(180))
+                .redirect(reqwest::redirect::Policy::none()),
+        )?
+        .post(self.url(path))
+        .bearer_auth(self.api_key())
+        .json(body)
+        .send()
+        .await?;
+        if !response.status().is_success() {
+            return Err(HttpError::new(response.status(), response.text().await?).into());
+        }
+        Ok(response.json().await?)
+    }
     pub fn with_options(&self, options: OperationOptions) -> Self {
         Self(self.0.with_options(options))
     }
@@ -69,5 +89,4 @@ pub use braintrust_sdk_rust::api::backend::{
     api_error, build_api_client, put_signed_url, put_signed_url_with_headers,
 };
 
-#[cfg(test)]
 pub use braintrust_sdk_rust::api::backend::HttpError;
