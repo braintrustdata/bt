@@ -2,8 +2,9 @@ use super::{parse_sse_event, EvalArgs, EvalEvent, EvalUi};
 use crate::args::BaseArgs;
 use crate::auth::login;
 use crate::datasets::api::{get_dataset_head_xact_id, get_dataset_row_xact_id, list_datasets};
+use crate::functions::is_likely_function_id;
 use crate::http::ApiClient;
-use crate::projects::api::get_project_by_name;
+use crate::project_context::resolve_required_project;
 use crate::python_runner::resolve_python_interpreter;
 use crate::utils::read_yaml_object_source;
 use anyhow::{bail, ensure, Context, Result};
@@ -16,11 +17,10 @@ use std::process::{Command, Stdio};
 
 #[derive(Deserialize)]
 struct Plan {
-    project: String,
     job_name: String,
     experiments: Vec<Experiment>,
     world: Option<World>,
-    scores: Vec<Value>,
+    scores: Vec<String>,
     trial_count: usize,
     max_concurrency: usize,
 }
@@ -39,7 +39,7 @@ struct World {
     row_id: String,
 }
 
-fn plan(path: &str, base: &BaseArgs, args: &EvalArgs) -> Result<Plan> {
+fn plan(path: &str, args: &EvalArgs) -> Result<Plan> {
     let mut job = read_yaml_object_source(&format!("@{path}"), path)?;
     if let Some(limit) = args.max_concurrency {
         job.insert("n_concurrent_trials".into(), json!(limit));
@@ -48,7 +48,6 @@ fn plan(path: &str, base: &BaseArgs, args: &EvalArgs) -> Result<Plan> {
         .context("Activate a Python environment with harbor==0.30.0 installed")?;
     let mut child = Command::new(python)
         .args(["-I", "-c", include_str!("../../scripts/harbor_plan.py")])
-        .args(&base.project)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -87,7 +86,7 @@ pub(super) async fn run(base: &BaseArgs, args: &EvalArgs, files: &[String]) -> R
             || !args.extra_args.is_empty()),
         "hosted YAML evals support --project, --max-concurrency, --list and --jsonl"
     );
-    let plan = plan(path, base, args)?;
+    let plan = plan(path, args)?;
     if args.list {
         for experiment in plan.experiments {
             println!("{}", experiment.name);
@@ -96,9 +95,18 @@ pub(super) async fn run(base: &BaseArgs, args: &EvalArgs, files: &[String]) -> R
     }
     let ctx = login(base).await?;
     let client = ApiClient::new(&ctx)?;
-    let project = get_project_by_name(&client, &plan.project)
-        .await?
-        .with_context(|| format!("Project '{}' not found", plan.project))?;
+    let project = resolve_required_project(base, &client, false).await?;
+    let scores: Vec<_> = plan
+        .scores
+        .iter()
+        .map(|score| {
+            if is_likely_function_id(score) {
+                json!({"function_id": score})
+            } else {
+                json!({"project_name": project.name, "slug": score})
+            }
+        })
+        .collect();
     let project_id = project.id.to_string();
     let datasets: HashMap<_, _> = list_datasets(&client, &project_id)
         .await?
@@ -108,7 +116,7 @@ pub(super) async fn run(base: &BaseArgs, args: &EvalArgs, files: &[String]) -> R
     let dataset_id = |name: &str| {
         datasets
             .get(name)
-            .with_context(|| format!("Dataset '{name}' not found in {}", plan.project))
+            .with_context(|| format!("Dataset '{name}' not found in {}", project.name))
     };
     let mut heads = HashMap::new();
     for experiment in &plan.experiments {
@@ -148,7 +156,7 @@ pub(super) async fn run(base: &BaseArgs, args: &EvalArgs, files: &[String]) -> R
                 "type": "agent_task",
                 "config": {"agent": experiment.agent, "world": world}
             }},
-            "scores": plan.scores,
+            "scores": scores,
             "trial_count": plan.trial_count,
             "max_concurrency": plan.max_concurrency,
             "metadata": {"job_name": plan.job_name, "agent": experiment.agent, "world": world, "data": data},

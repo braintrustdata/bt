@@ -44,13 +44,6 @@ def reference(uri, kind, *, row=False):
     return parts
 
 
-def by_id_or_slug(value, id_key, **by_slug):
-    try:
-        return {id_key: str(UUID(value))}
-    except ValueError:
-        return by_slug
-
-
 def agent_config(agent):
     if agent.name in ("codex", "pi"):
         if not agent.model_name or not agent.model_name.strip():
@@ -59,10 +52,13 @@ def agent_config(agent):
     if agent.model_name is not None:
         raise ValueError("Saved agents use their configured model")
     (name,) = reference(agent.name, "agents")
-    return by_id_or_slug(name, "id", slug=name)
+    try:
+        return {"id": str(UUID(name))}
+    except ValueError:
+        return {"slug": name}
 
 
-def plan(raw, project_override=None):
+def plan(raw):
     fields(
         raw,
         "schema_version",
@@ -82,13 +78,10 @@ def plan(raw, project_override=None):
     for agent in raw["agents"]:
         fields(agent, "name", "model_name")
     env = fields(raw.get("environment", {}), "kwargs")
-    fields(env.get("kwargs", {}), "project", "world")
+    fields(env.get("kwargs", {}), "world")
     verifier = fields(raw.get("verifier", {}), "kwargs")
     fields(verifier.get("kwargs", {}), "scores")
     job = JobConfig.model_validate(raw, extra="forbid")
-    project = project_override or job.environment.kwargs.get("project")
-    if not isinstance(project, str) or not project.strip():
-        raise ValueError("Set environment.kwargs.project or pass --project")
     world = None
     if "world" in job.environment.kwargs:
         dataset, _, row = reference(job.environment.kwargs["world"], "datasets", row=True)
@@ -99,7 +92,7 @@ def plan(raw, project_override=None):
         raise ValueError("Set verifier.kwargs.scores to a list of saved scorers")
     for ref in refs:
         (slug,) = reference(ref, "scorers")
-        scores.append(by_id_or_slug(slug, "function_id", project_name=project, slug=slug))
+        scores.append(slug)
 
     # Braintrust streams the rows and repeats each one trial_count times.
     tasks = [TaskConfig(name=d.name, ref=d.version) for d in job.datasets]
@@ -118,7 +111,6 @@ def plan(raw, project_override=None):
             }
         )
     return {
-        "project": project,
         "world": world,
         "experiments": experiments,
         "scores": scores,
@@ -130,7 +122,7 @@ def plan(raw, project_override=None):
 
 if __name__ == "__main__":
     try:
-        print(json.dumps(plan(json.load(sys.stdin), *sys.argv[1:])))
+        print(json.dumps(plan(json.load(sys.stdin))))
     except ValidationError as error:
         raise SystemExit(error.errors(include_input=False, include_url=False))
     except ValueError as error:

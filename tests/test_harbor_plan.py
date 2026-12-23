@@ -15,18 +15,16 @@ class HostedHarborTest(unittest.TestCase):
                 {"name": "codex", "model_name": "test-model"},
                 {"name": "braintrust://agents/test-agent"},
             ],
-            "environment": {
-                "kwargs": {"project": "test-project", "world": "braintrust://datasets/test-worlds/rows/test-row"}
-            },
+            "environment": {"kwargs": {"world": "braintrust://datasets/test-worlds/rows/test-row"}},
             "verifier": {"kwargs": {"scores": ["braintrust://scorers/test-score"]}},
             "n_samples": 3,
         }
 
     def test_samples_run_on_the_server_for_each_dataset_and_agent(self):
-        result = plan(self.job, "test-override")
+        result = plan(self.job)
         self.assertEqual(result["trial_count"], 3)
         self.assertEqual(result["world"], {"dataset": "test-worlds", "row_id": "test-row"})
-        self.assertEqual(result["scores"], [{"project_name": "test-override", "slug": "test-score"}])
+        self.assertEqual(result["scores"], ["test-score"])
         experiments = result["experiments"]
         self.assertCountEqual(
             [(e["dataset"], e["version"], e["agent"].get("slug")) for e in experiments],
@@ -44,6 +42,7 @@ class HostedHarborTest(unittest.TestCase):
             {"datasets": [{"name": "test-registry"}]},
             {"agents": [{"name": "pi", "model_name": "test", "env": {"KEY": "value"}}]},
             {"environment": {"kwargs": {"world": {"services": {}}}}},
+            {"environment": {"kwargs": {"project": "wrong-project"}}},
             {"n_samples": 0},
         ]:
             with self.subTest(change=change), self.assertRaises(ValueError):

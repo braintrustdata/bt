@@ -523,7 +523,7 @@ impl ViewArgs {
     }
 }
 
-fn is_likely_function_id(value: &str) -> bool {
+pub(crate) fn is_likely_function_id(value: &str) -> bool {
     value.starts_with("fn_") || value.starts_with("func_") || uuid::Uuid::parse_str(value).is_ok()
 }
 
