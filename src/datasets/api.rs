@@ -229,14 +229,32 @@ pub async fn get_dataset_head_xact_id(
     dataset_id: &str,
 ) -> Result<Option<String>> {
     let query = build_dataset_head_xact_query(dataset_id);
-    let response: DatasetHead = client
-        .btql_with_options(&query, {
+    Ok(dataset_head(client, &query).await?.version())
+}
+
+pub async fn get_dataset_row_xact_id(
+    client: &ApiClient,
+    dataset_id: &str,
+    row_id: &str,
+) -> Result<Option<String>> {
+    let mut query = build_dataset_head_xact_query(dataset_id);
+    query["filter"] = json!({
+        "op": "eq",
+        "left": {"op": "ident", "name": ["id"]},
+        "right": {"op": "literal", "value": row_id}
+    });
+    let head = dataset_head(client, &query).await?;
+    Ok(head.data.into_iter().next().and_then(|row| row.max))
+}
+
+async fn dataset_head(client: &ApiClient, query: &Value) -> Result<DatasetHead> {
+    client
+        .btql_with_options(query, {
             let mut options = BtqlOptions::default();
             options.realtime = Some(true);
             options
         })
-        .await?;
-    Ok(response.version())
+        .await
 }
 
 fn build_dataset_rows_query(

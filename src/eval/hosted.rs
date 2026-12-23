@@ -1,7 +1,7 @@
 use super::{parse_sse_event, EvalArgs, EvalEvent, EvalUi};
 use crate::args::BaseArgs;
 use crate::auth::login;
-use crate::datasets::api::{get_dataset_head_xact_id, list_datasets};
+use crate::datasets::api::{get_dataset_head_xact_id, get_dataset_row_xact_id, list_datasets};
 use crate::http::ApiClient;
 use crate::projects::api::get_project_by_name;
 use crate::python_runner::resolve_python_interpreter;
@@ -105,36 +105,37 @@ pub(super) async fn run(base: &BaseArgs, args: &EvalArgs, files: &[String]) -> R
         .into_iter()
         .map(|d| (d.name, d.id.to_string()))
         .collect();
-    let mut heads = HashMap::new();
-    for (name, pinned) in plan
-        .experiments
-        .iter()
-        .map(|e| (&e.dataset, e.version.is_some()))
-        .chain(plan.world.iter().map(|w| (&w.dataset, false)))
-    {
-        let id = datasets
+    let dataset_id = |name: &str| {
+        datasets
             .get(name)
-            .with_context(|| format!("Dataset '{name}' not found in {}", plan.project))?;
-        if !pinned && !heads.contains_key(name) {
+            .with_context(|| format!("Dataset '{name}' not found in {}", plan.project))
+    };
+    let mut heads = HashMap::new();
+    for experiment in &plan.experiments {
+        let name = &experiment.dataset;
+        let id = dataset_id(name)?;
+        if experiment.version.is_none() && !heads.contains_key(name) {
             let head = get_dataset_head_xact_id(&client, id)
                 .await?
                 .with_context(|| format!("Dataset '{name}' has no rows"))?;
             heads.insert(name.clone(), head);
         }
     }
-    let world = plan.world.map(|w| {
-        json!({
-            "type": "braintrust_world_ref",
-            "dataset_id": datasets[&w.dataset],
-            "row_id": w.row_id,
-            "version": heads[&w.dataset],
-        })
-    });
+    let world = if let Some(w) = plan.world {
+        let id = dataset_id(&w.dataset)?;
+        let version = get_dataset_row_xact_id(&client, id, &w.row_id)
+            .await?
+            .with_context(|| format!("Row '{}' not found in '{}'", w.row_id, w.dataset))?;
+        Some(json!({
+            "object_type": "dataset",
+            "object_id": id,
+            "id": w.row_id,
+            "_xact_id": version,
+        }))
+    } else {
+        None
+    };
     for experiment in plan.experiments {
-        let mut config = json!({"agent": experiment.agent});
-        if let Some(world) = &world {
-            config["world"] = world.clone();
-        }
         let data = json!({
             "dataset_id": datasets[&experiment.dataset],
             "dataset_version": experiment.version.as_ref().unwrap_or_else(|| &heads[&experiment.dataset]),
@@ -143,7 +144,10 @@ pub(super) async fn run(base: &BaseArgs, args: &EvalArgs, files: &[String]) -> R
             "project_id": project_id,
             "experiment_name": experiment.name,
             "data": data,
-            "task": {"inline_function": {"type": "agent_task", "config": config}},
+            "task": {"inline_function": {
+                "type": "agent_task",
+                "config": {"agent": experiment.agent, "world": world}
+            }},
             "scores": plan.scores,
             "trial_count": plan.trial_count,
             "max_concurrency": plan.max_concurrency,
