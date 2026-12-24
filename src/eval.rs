@@ -358,7 +358,7 @@ pub struct EvalArgs {
     )]
     pub list: bool,
 
-    /// Filter expression(s) used to select which evaluators to run.
+    /// Select evaluators with path=regex. For Harbor tasks, filter by task ID (input.id=^kv-store-grpc$).
     #[arg(
         long,
         env = "BRAINTRUST_EVAL_FILTER",
@@ -530,10 +530,13 @@ pub async fn run(base: BaseArgs, args: EvalArgs) -> Result<()> {
             (args.language, files)
         };
 
-    if files
-        .iter()
-        .any(|path| path.ends_with(".yaml") || path.ends_with(".yml"))
-    {
+    if files.iter().any(|path| {
+        path.ends_with(".yaml")
+            || path.ends_with(".yml")
+            || Path::new(path)
+                .file_name()
+                .is_some_and(|n| n == "task.toml")
+    }) {
         return hosted::run(&base, &args, &files).await;
     }
 
@@ -2533,6 +2536,10 @@ fn expand_eval_file_globs_for_language(
     for input in inputs {
         let path = Path::new(input);
         if path.is_dir() {
+            if language_override.is_none() && path.join("task.toml").is_file() {
+                push(path.join("task.toml").to_string_lossy().into_owned());
+                continue;
+            }
             let dir_files = if language_override == Some(EvalLanguage::Go) {
                 expand_go_package_dir(input)?
             } else {
@@ -2592,6 +2599,18 @@ fn expand_default_eval_globs_in_dir(
                 })
                 .map(|p| p.to_string_lossy().into_owned()),
         );
+    }
+    if dir_files.is_empty() && !exclude_default_dirs {
+        for entry in std::fs::read_dir(input)? {
+            let path = entry?.path();
+            if path.is_file()
+                && path
+                    .to_str()
+                    .is_some_and(|name| name.ends_with(".eval.yaml") || name.ends_with(".eval.yml"))
+            {
+                dir_files.push(path.to_string_lossy().into_owned());
+            }
+        }
     }
     if dir_files.is_empty() {
         // No JavaScript or Python evals here. Go has no marker filename, so ask
@@ -4457,6 +4476,25 @@ mod tests {
         assert!(result[0].ends_with("a.eval.ts"));
         assert!(result[1].ends_with("b.eval.ts"));
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn expand_eval_file_globs_discovers_harbor_jobs_and_task_directories() {
+        let dir = make_temp_dir("harbor-job");
+        let job = dir.join("example.eval.yaml");
+        fs::write(&job, "").unwrap();
+        let input = vec![dir.to_string_lossy().into_owned()];
+        assert_eq!(
+            expand_eval_file_globs(&input).unwrap(),
+            vec![job.to_string_lossy()]
+        );
+        let task = dir.join("task.toml");
+        fs::write(&task, "").unwrap();
+        assert_eq!(
+            expand_eval_file_globs(&input).unwrap(),
+            vec![task.to_string_lossy()]
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
