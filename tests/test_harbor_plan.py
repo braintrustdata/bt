@@ -134,6 +134,45 @@ class HostedHarborTest(unittest.TestCase):
             self.assertEqual(spec["timeout_ms"], 80000)
             self.assertEqual(spec["build_timeout_ms"], 1200000)
 
+    def test_separate_verifier_collects_outputs_and_resolves_its_own_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            task = root / "case"
+            (task / "tests").mkdir(parents=True)
+            (task / "instruction.md").write_text("Write the report.")
+            (task / "tests/test.sh").write_text("test -s /app/report")
+            cfg = task / "task.toml"
+            cfg.write_text(
+                'version = "1.0"\nartifacts = ["/app/report"]\n'
+                '[environment]\ndocker_image = "test/task:1"\nnetwork_mode = "no-network"\n'
+                '[verifier]\nenvironment_mode = "separate"\n'
+                '[[verifier.collect]]\ncommand = "cp result /app/report"\n'
+            )
+            job = {"schema_version": 2, "agents": [{"name": "codex"}], "tasks": [{"path": "case"}]}
+
+            def options():
+                result = plan(job, job_dir=root, artifacts=root)
+                return result["scorer"]["inline_function"]["config"]["case"]
+
+            fresh = options()
+            self.assertIn("files", fresh)
+            self.assertNotIn("image", fresh["scorer_sandbox"])
+            self.assertEqual([item["source"] for item in fresh["inputs"]], ["/logs/artifacts", "/app/report"])
+            self.assertEqual(fresh["collect"][0]["command"][-1], "cp result /app/report")
+            (task / "tests/Dockerfile").write_text("FROM test/scorer:1\nCOPY . /tests\n")
+            bundled = options()
+            self.assertNotIn("files", bundled)
+            with tarfile.open(bundled["scorer_sandbox"]["build"]["path"]) as archive:
+                self.assertEqual(archive.getnames(), ["Dockerfile", "test.sh"])
+            cfg.write_text(cfg.read_text().replace('environment_mode = "separate"', '') +
+                          '[verifier.environment]\ndocker_image = "test/scorer:2"\nnetwork_mode = "public"\n')
+            explicit = options()
+            self.assertEqual(explicit["image"], "test/task:1")
+            self.assertEqual(explicit["network"], {"type": "disabled"})
+            self.assertEqual(explicit["scorer_sandbox"]["image"], "test/scorer:2")
+            self.assertEqual(explicit["scorer_sandbox"]["network"], {"type": "unrestricted"})
+            self.assertNotIn("files", explicit)
+
     def test_filters_intersect_before_downloading_harbor_tasks(self):
         job = {
             "schema_version": 2,

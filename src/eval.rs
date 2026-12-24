@@ -358,7 +358,7 @@ pub struct EvalArgs {
     )]
     pub list: bool,
 
-    /// Select evaluators with path=regex. For Harbor tasks, filter by task ID (input.id=^fix-git$).
+    /// Select evaluators with path=regex. For Harbor tasks, filter by task ID (input.id=^kv-store-grpc$).
     #[arg(
         long,
         env = "BRAINTRUST_EVAL_FILTER",
