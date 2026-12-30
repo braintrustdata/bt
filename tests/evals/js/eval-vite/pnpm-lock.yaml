@@ -6,7 +6,7 @@ settings:
 
 overrides:
   rimraf>glob: ^14.0.6
-  braintrust>minimatch: ^11.0.5
+  braintrust>minimatch: ^11.0.31
 
 importers:
   .:
@@ -590,10 +590,10 @@ packages:
     engines: { node: ">=6" }
     hasBin: true
 
-  "@isaacs/nonrecursive-glob-match@1.1.0":
+  "@isaacs/nonrecursive-glob-match@1.1.14":
     resolution:
       {
-        integrity: sha512-GPm/Dbvk5RLmhRnxXIa7nTpK0xtl4E0wj0MslsuNiJ1FIROU+2+9lgUC/dgF7Ey4QCWhfEsgxilMRMCdHPfDfw==,
+        integrity: sha512-eqjzNmPw1AyLqUOgS+CPLPCYk05vmZ1yXZeUg+Mv0Fg2YTCtPWVT87/Mf9Ybmhdvp4MSpUQofsme45w6pj+p9Q==,
       }
 
   "@jridgewell/gen-mapping@0.3.13":
@@ -1713,10 +1713,10 @@ packages:
       }
     engines: { node: ">=18" }
 
-  brace-expansion@5.0.12:
+  brace-expansion@5.1.6:
     resolution:
       {
-        integrity: sha512-YovQ3rzhaLMIrDjNDMkNS01tea93qhEhG5xy8f6+R0l+dw3Ki+5sCoIoI942iuLZTHWogWktgwVDhU09iNEimQ==,
+        integrity: sha512-5lEFQ+l0ycwynRkc7f9Cny32Pe2tmBvE2G7qtlXR+bFo270j9N0v5pUDuJQDzbzFPwVjEEijs70FMeAnv4bsSw==,
       }
     engines: { node: 20 || >=22 }
 
@@ -2400,10 +2400,10 @@ packages:
       }
     engines: { node: ">=18" }
 
-  minimatch@11.0.5:
+  minimatch@11.0.31:
     resolution:
       {
-        integrity: sha512-snPlVppFcYWfLLFQGhDxUyBcHNtMlWmn3jtj7pEaO+DP8pqL0IvAzXhMYmn1z9ASNtgmwLBdFxSf4tMUB0OTKA==,
+        integrity: sha512-0VVQGntbs5RFfnaw6ANgBB/l2Vxwxah4TK+yhXnTkpSpnQiBksd+msHqiZj3qhn3iTwZpFWTXZPfnOQCMTtcfA==,
       }
     engines: { node: 20 || >=22 }
 
@@ -3182,7 +3182,7 @@ snapshots:
       protobufjs: 7.6.6
       yargs: 17.7.3
 
-  "@isaacs/nonrecursive-glob-match@1.1.0": {}
+  "@isaacs/nonrecursive-glob-match@1.1.14": {}
 
   "@jridgewell/gen-mapping@0.3.13":
     dependencies:
@@ -4038,7 +4038,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  brace-expansion@5.0.12:
+  brace-expansion@5.1.6:
     dependencies:
       balanced-match: 4.0.4
 
@@ -4063,7 +4063,7 @@ snapshots:
       express: 5.2.1
       http-errors: 2.0.1
       meriyah: 6.1.4
-      minimatch: 11.0.5
+      minimatch: 11.0.31
       module-details-from-path: 1.0.4
       mustache: 4.2.0
       pluralize: 8.0.0
@@ -4362,7 +4362,7 @@ snapshots:
 
   glob@14.0.6:
     dependencies:
-      minimatch: 11.0.5
+      minimatch: 11.0.31
       minipass: 7.1.3
       path-scurry: 3.0.0
 
@@ -4484,10 +4484,10 @@ snapshots:
     dependencies:
       mime-db: 1.54.0
 
-  minimatch@11.0.5:
+  minimatch@11.0.31:
     dependencies:
-      "@isaacs/nonrecursive-glob-match": 1.1.0
-      brace-expansion: 5.0.12
+      "@isaacs/nonrecursive-glob-match": 1.1.14
+      brace-expansion: 5.1.6
 
   minipass@7.1.3: {}
 

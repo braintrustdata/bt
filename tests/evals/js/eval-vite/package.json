@@ -18,7 +18,7 @@
   "pnpm": {
     "overrides": {
       "rimraf>glob": "^14.0.6",
-      "braintrust>minimatch": "^11.0.5"
+      "braintrust>minimatch": "^11.0.31"
     }
   }
 }
