@@ -575,10 +575,10 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  "@grpc/grpc-js@1.14.5":
+  "@grpc/grpc-js@1.14.7":
     resolution:
       {
-        integrity: sha512-7VZM+SVdEcUUqSQeNI3zM8Qs/BhQKZndPo2h5VkYkAM8Iz0wJIa8mKV5ekQGqG8UUsnkQ0NMxIxwkIHYvj0qOw==,
+        integrity: sha512-W4W/fcBMGRVtG6dW2c7cw2mnpS3hvbBd+oQXjh2iYFTZDk1JJmcNqkM5KSaPubQpamlUUurrlb7G1s9NJeERmQ==,
       }
     engines: { node: ">=12.10.0" }
 
@@ -3170,7 +3170,7 @@ snapshots:
   "@esbuild/win32-x64@0.28.2":
     optional: true
 
-  "@grpc/grpc-js@1.14.5":
+  "@grpc/grpc-js@1.14.7":
     dependencies:
       "@grpc/proto-loader": 0.8.1
       "@js-sdsl/ordered-map": 4.4.2
@@ -3734,7 +3734,7 @@ snapshots:
 
   "@opentelemetry/otlp-grpc-exporter-base@0.222.0(@opentelemetry/api@1.9.1)":
     dependencies:
-      "@grpc/grpc-js": 1.14.5
+      "@grpc/grpc-js": 1.14.7
       "@opentelemetry/api": 1.9.1
       "@opentelemetry/core": 2.11.0(@opentelemetry/api@1.9.1)
       "@opentelemetry/otlp-exporter-base": 0.222.0(@opentelemetry/api@1.9.1)
