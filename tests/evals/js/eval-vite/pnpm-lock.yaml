@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  rimraf>glob: ^14.0.6
+  rimraf>glob: ^15.0.21
   braintrust>minimatch: ^11.0.5
 
 importers:
@@ -594,6 +594,12 @@ packages:
     resolution:
       {
         integrity: sha512-GPm/Dbvk5RLmhRnxXIa7nTpK0xtl4E0wj0MslsuNiJ1FIROU+2+9lgUC/dgF7Ey4QCWhfEsgxilMRMCdHPfDfw==,
+      }
+
+  "@isaacs/nonrecursive-glob-match@1.1.15":
+    resolution:
+      {
+        integrity: sha512-k5L4bTNYePBv0vodIwXOLYyhJRHKI+V0imNgqVNZSAPf7m7Lsrt+4LwmiPAUAkFeNl/d5/V9c59S/IPSreedNg==,
       }
 
   "@jridgewell/gen-mapping@0.3.13":
@@ -1720,6 +1726,13 @@ packages:
       }
     engines: { node: 20 || >=22 }
 
+  brace-expansion@5.1.6:
+    resolution:
+      {
+        integrity: sha512-5lEFQ+l0ycwynRkc7f9Cny32Pe2tmBvE2G7qtlXR+bFo270j9N0v5pUDuJQDzbzFPwVjEEijs70FMeAnv4bsSw==,
+      }
+    engines: { node: 20 || >=22 }
+
   braintrust@3.37.0:
     resolution:
       {
@@ -2128,12 +2141,12 @@ packages:
       }
     engines: { node: ">= 0.4" }
 
-  glob@14.0.6:
+  glob@15.0.21:
     resolution:
       {
-        integrity: sha512-OwXjVP2svY5EyLY75Vek96C8qK43gqrt4xsZ+qSILdnaEiJPXkd62mcfUSNx/TQErQRdu5uM5kF67sfONragKw==,
+        integrity: sha512-UMX6Kc86y1UWPutrMn4XqfqDsCQMwvZN58FhO9SKYQ4F4Ygj/u6E66XkbGSc2Fgkk8ePiGGqcxHSUhA8GBJceQ==,
       }
-    engines: { node: 18 || 20 || >=22 }
+    engines: { node: 20 || >=22 }
 
   google-logging-utils@1.1.3:
     resolution:
@@ -2351,13 +2364,6 @@ packages:
         integrity: sha512-mNAgZ1GmyNhD7AuqnTG3/VQ26o760+ZYBPKjPvugO8+nLbYfX6TVpJPseBvopbdY+qpZ/lKUnmEc1LeZYS3QAA==,
       }
 
-  lru-cache@11.5.3:
-    resolution:
-      {
-        integrity: sha512-U4N8FgzmWxc8k1VH8Kr6lQg18U7Fjvby6wXHVRX/ZZ7IwWbRMgrRbP0Wrb5q5NVinryp4SQampHKdvtecItxUg==,
-      }
-    engines: { node: 20 || >=22 }
-
   math-intrinsics@1.1.0:
     resolution:
       {
@@ -2400,19 +2406,19 @@ packages:
       }
     engines: { node: ">=18" }
 
+  minimatch@11.0.33:
+    resolution:
+      {
+        integrity: sha512-c3tJtUdqWVMukGJK5Zuw5Ch4dWm3iUYV6+dnHEiAoXedMbXpXBJiP21ZOiUOlYQmsgvORlVZih5gVlDqGQ0ddw==,
+      }
+    engines: { node: 20 || >=22 }
+
   minimatch@11.0.5:
     resolution:
       {
         integrity: sha512-snPlVppFcYWfLLFQGhDxUyBcHNtMlWmn3jtj7pEaO+DP8pqL0IvAzXhMYmn1z9ASNtgmwLBdFxSf4tMUB0OTKA==,
       }
     engines: { node: 20 || >=22 }
-
-  minipass@7.1.3:
-    resolution:
-      {
-        integrity: sha512-tEBHqDnIoM/1rXME1zgka9g6Q2lcoCkxHLuc7ODJ5BxbP5d4c2Z5cGgtXAku59200Cx7diuHTOYfSBD8n6mm8A==,
-      }
-    engines: { node: ">=16 || 14 >=14.17" }
 
   module-details-from-path@1.0.4:
     resolution:
@@ -2513,12 +2519,12 @@ packages:
       }
     engines: { node: ">= 0.8" }
 
-  path-scurry@3.0.0:
+  path-scurry@4.1.8:
     resolution:
       {
-        integrity: sha512-1pTbQqH1wIwMi/eleQ5leFTTCkzFsPcgXNjwOA8YGGW/W4/kHT3dssE7Z6NH+zuqNLOzOB0uaD61yl7cAcVhgg==,
+        integrity: sha512-Mv6fY5Eyc8PaF4BzBYbAWaTzpcF8nEzFF9O6hRVuiPI7TdJg5HYVtqgkilP8HbGAHpfHzI5jtlaB8GDKFMAr3Q==,
       }
-    engines: { node: 18 || 20 || >=22 }
+    engines: { node: 20 || >=22 }
 
   path-to-regexp@8.4.2:
     resolution:
@@ -3183,6 +3189,8 @@ snapshots:
       yargs: 17.7.3
 
   "@isaacs/nonrecursive-glob-match@1.1.0": {}
+
+  "@isaacs/nonrecursive-glob-match@1.1.15": {}
 
   "@jridgewell/gen-mapping@0.3.13":
     dependencies:
@@ -4042,6 +4050,10 @@ snapshots:
     dependencies:
       balanced-match: 4.0.4
 
+  brace-expansion@5.1.6:
+    dependencies:
+      balanced-match: 4.0.4
+
   braintrust@3.37.0(zod@4.6.7):
     dependencies:
       "@next/env": 14.2.35
@@ -4360,11 +4372,10 @@ snapshots:
       dunder-proto: 1.0.1
       es-object-atoms: 1.1.2
 
-  glob@14.0.6:
+  glob@15.0.21:
     dependencies:
-      minimatch: 11.0.5
-      minipass: 7.1.3
-      path-scurry: 3.0.0
+      minimatch: 11.0.33
+      path-scurry: 4.1.8
 
   google-logging-utils@1.1.3: {}
 
@@ -4468,8 +4479,6 @@ snapshots:
 
   long@5.3.2: {}
 
-  lru-cache@11.5.3: {}
-
   math-intrinsics@1.1.0: {}
 
   media-typer@1.1.1: {}
@@ -4484,12 +4493,15 @@ snapshots:
     dependencies:
       mime-db: 1.54.0
 
+  minimatch@11.0.33:
+    dependencies:
+      "@isaacs/nonrecursive-glob-match": 1.1.15
+      brace-expansion: 5.1.6
+
   minimatch@11.0.5:
     dependencies:
       "@isaacs/nonrecursive-glob-match": 1.1.0
       brace-expansion: 5.0.12
-
-  minipass@7.1.3: {}
 
   module-details-from-path@1.0.4: {}
 
@@ -4530,10 +4542,7 @@ snapshots:
 
   parseurl@1.3.3: {}
 
-  path-scurry@3.0.0:
-    dependencies:
-      lru-cache: 11.5.3
-      minipass: 7.1.3
+  path-scurry@4.1.8: {}
 
   path-to-regexp@8.4.2: {}
 
@@ -4619,7 +4628,7 @@ snapshots:
 
   rimraf@5.0.10:
     dependencies:
-      glob: 14.0.6
+      glob: 15.0.21
 
   rolldown@1.5.1:
     dependencies:
