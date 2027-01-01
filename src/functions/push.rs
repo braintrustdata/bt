@@ -407,6 +407,15 @@ pub async fn run(base: BaseArgs, args: PushArgs) -> Result<()> {
             "invalid --requirements usage",
         );
     }
+    if args.python_root.is_some() && selected_language != SourceLanguage::Python {
+        return fail_push(
+            &base,
+            0,
+            HardFailureReason::ManifestSchemaInvalid,
+            "--python-root can only be used when pushing Python sources".to_string(),
+            "invalid --python-root usage",
+        );
+    }
     if args.tsconfig.is_some() {
         eprintln!(
             "Notice: --tsconfig is enabled for JS runner and JS bundling (TS_NODE_PROJECT/TSX_TSCONFIG_PATH)."
@@ -447,26 +456,48 @@ pub async fn run(base: BaseArgs, args: PushArgs) -> Result<()> {
         return Ok(());
     }
 
-    let manifest =
-        match run_functions_runner(&args, &files, selected_language, auth_ctx.client.api_key()) {
-            Ok(manifest) => manifest,
-            Err(failure) => {
+    let mut allowed_roots = classified.allowed_roots.clone();
+    let python_root = match args.python_root.as_deref() {
+        Some(root) => match resolve_python_root(root, &files) {
+            Ok(root) => {
+                allowed_roots.push(root.clone());
+                Some(root)
+            }
+            Err(err) => {
                 return fail_push_with_all_skipped(
                     &base,
                     &files,
-                    failure.reason,
-                    &failure.message,
-                    "skipped because manifest generation failed",
+                    HardFailureReason::ManifestPathMissing,
+                    &err.to_string(),
+                    "skipped because --python-root validation failed",
                 );
             }
-        };
+        },
+        None => None,
+    };
 
-    if let Err(failure) = validate_manifest_paths(
-        &manifest,
+    let manifest = match run_functions_runner(
+        &args,
         &files,
         selected_language,
-        &classified.allowed_roots,
+        python_root.as_deref(),
+        auth_ctx.client.api_key(),
     ) {
+        Ok(manifest) => manifest,
+        Err(failure) => {
+            return fail_push_with_all_skipped(
+                &base,
+                &files,
+                failure.reason,
+                &failure.message,
+                "skipped because manifest generation failed",
+            );
+        }
+    };
+
+    if let Err(failure) =
+        validate_manifest_paths(&manifest, &files, selected_language, &allowed_roots)
+    {
         return fail_push_with_all_skipped(
             &base,
             &files,
@@ -484,7 +515,7 @@ pub async fn run(base: BaseArgs, args: PushArgs) -> Result<()> {
     let requirements_path = if selected_language == SourceLanguage::Python {
         if let Some(requirements) = args.requirements.as_deref() {
             if has_code_entries {
-                match validate_requirements_path(requirements, &classified.allowed_roots) {
+                match validate_requirements_path(requirements, &allowed_roots) {
                     Ok(validated) => Some(validated),
                     Err(err) => {
                         return fail_push_with_all_skipped(
@@ -680,7 +711,7 @@ pub async fn run(base: BaseArgs, args: PushArgs) -> Result<()> {
             &args,
             selected_language,
             requirements_path.as_deref(),
-            &classified.allowed_roots,
+            &allowed_roots,
             &mut project_name_cache,
             &manifest.baseline_dep_versions,
             is_verbose,
@@ -1195,6 +1226,7 @@ fn run_functions_runner(
     args: &PushArgs,
     files: &[PathBuf],
     language: SourceLanguage,
+    python_root: Option<&Path>,
     api_key: &str,
 ) -> std::result::Result<RunnerManifest, FileFailure> {
     let mut command = match language {
@@ -1250,6 +1282,9 @@ fn run_functions_runner(
             };
             let mut command = Command::new(python);
             command.arg(runner_script);
+            if let Some(root) = python_root {
+                command.arg("--root").arg(root);
+            }
             for file in files {
                 command.arg(file);
             }
@@ -1617,6 +1652,22 @@ fn validate_python_bundle(
         sources: source_list,
         archive_root,
     })
+}
+
+fn resolve_python_root(root: &Path, files: &[PathBuf]) -> Result<PathBuf> {
+    let root = dunce::canonicalize(root)
+        .with_context(|| format!("failed to resolve --python-root {}", root.display()))?;
+    if !root.is_dir() {
+        bail!("--python-root {} is not a directory", root.display());
+    }
+    if let Some(file) = files.iter().find(|file| !file.starts_with(&root)) {
+        bail!(
+            "--python-root {} must contain every pushed file, but {} is outside it",
+            root.display(),
+            file.display()
+        );
+    }
+    Ok(root)
 }
 
 fn infer_python_archive_root(entry_module: &str, source_path: &Path) -> Result<PathBuf> {
@@ -3533,6 +3584,7 @@ mod tests {
             language: PushLanguage::Auto,
             requirements: None,
             python_platform: None,
+            python_root: None,
             tsconfig: None,
             external_packages: vec![],
             yes: false,
@@ -3563,6 +3615,7 @@ mod tests {
             language: PushLanguage::Auto,
             requirements: None,
             python_platform: None,
+            python_root: None,
             tsconfig: None,
             external_packages: vec![],
             yes: false,
@@ -4186,6 +4239,32 @@ mod tests {
                 root.display()
             );
         }
+    }
+
+    #[test]
+    fn resolve_python_root_rejects_files_outside_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(&root).expect("create root");
+        let inside = root.join("tool.py");
+        let outside = dir.path().join("outside.py");
+        std::fs::write(&inside, "VALUE = 1\n").expect("write inside");
+        std::fs::write(&outside, "VALUE = 1\n").expect("write outside");
+        let inside = dunce::canonicalize(&inside).expect("canonicalize inside");
+        let outside = dunce::canonicalize(&outside).expect("canonicalize outside");
+
+        let resolved = resolve_python_root(&root, std::slice::from_ref(&inside))
+            .expect("root containing the file should resolve");
+        assert_eq!(
+            resolved,
+            dunce::canonicalize(&root).expect("canonicalize root")
+        );
+
+        let err = resolve_python_root(&root, &[inside, outside]).expect_err("must fail");
+        assert!(
+            err.to_string().contains("outside.py is outside it"),
+            "unexpected error: {err}"
+        );
     }
 
     fn test_base_args() -> BaseArgs {

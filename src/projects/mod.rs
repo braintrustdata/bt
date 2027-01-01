@@ -73,7 +73,7 @@ struct DeleteArgs {
 pub async fn run(base: BaseArgs, args: ProjectsArgs) -> Result<()> {
     let ctx = login(&base).await?;
     let client = ApiClient::new(&ctx)?;
-    let org_name = ctx.login.org_name().unwrap_or_default();
+    let org_name = ctx.org_name.clone();
     let app_public_url = base.resolved_app_public_url(&ctx.app_url);
 
     match args.command {

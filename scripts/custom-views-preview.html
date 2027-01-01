@@ -216,6 +216,16 @@
         return { transactionId: null };
       }
 
+      const previewViewer = { id: "preview-viewer", name: "Preview user" };
+
+      function reviewTrace({ target, metadata, scores }) {
+        return updateTrace({ target, metadata, scores });
+      }
+
+      function reviewDataset({ metadata, expected }) {
+        return updateDataset({ metadata, expected });
+      }
+
       function update(field, value) {
         void updateTrace({ metadata: { [field]: value } }).catch(showError);
       }
@@ -238,10 +248,17 @@
               ? {
                   trace: { ...trace, fetchSpanFields, update: updateTrace },
                   span,
+                  viewer: previewViewer,
+                  review: reviewTrace,
                   update,
                   selectSpan,
                 }
-              : { ...datasetProps, update: updateDataset };
+              : {
+                  ...datasetProps,
+                  viewer: previewViewer,
+                  update: updateDataset,
+                  review: reviewDataset,
+                };
           root.render(React.createElement(Component, props));
         } catch (error) {
           showError(error);

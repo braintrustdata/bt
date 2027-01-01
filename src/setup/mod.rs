@@ -1527,17 +1527,10 @@ fn build_api_key_login_context(
         .app_url
         .clone()
         .unwrap_or_else(|| DEFAULT_APP_URL.to_string());
-    let login = braintrust_sdk_rust::LoginState::new();
-    let _ = login.set(
-        api_key.to_string(),
-        org.id.clone(),
-        org.name.clone(),
-        api_url.clone(),
-        app_url.clone(),
-    );
-
     LoginContext {
-        login,
+        api_key: api_key.to_string(),
+        org_id: org.id.clone(),
+        org_name: org.name.clone(),
         api_url,
         app_url,
         profile: None,
@@ -5032,7 +5025,13 @@ fn docs_cache_has_required_files(output_dir: &Path, workflows: &[WorkflowArg]) -
             return false;
         }
     }
-    output_dir.join("reference").join("sql.md").exists()
+    [
+        "reference/sql.md",
+        "reference/sql/query-structure.md",
+        "reference/sql/best-practices.md",
+    ]
+    .iter()
+    .all(|path| output_dir.join(path).exists())
 }
 
 fn global_bt_config_dir(home: &Path) -> PathBuf {
@@ -5312,17 +5311,10 @@ mod tests {
         org_id: &str,
         org_name: &str,
     ) -> LoginContext {
-        let login = braintrust_sdk_rust::LoginState::new();
-        let _ = login.set(
-            "test-api-key".to_string(),
-            org_id.to_string(),
-            org_name.to_string(),
-            api_url.clone(),
-            app_url.clone(),
-        );
-
         LoginContext {
-            login,
+            api_key: "test-api-key".to_string(),
+            org_id: org_id.to_string(),
+            org_name: org_name.to_string(),
             api_url,
             app_url,
             profile: None,
@@ -7673,9 +7665,31 @@ mod tests {
         fs::write(root.join("evaluate").join("_index.md"), "# evaluate\n").expect("write index");
         fs::write(root.join("reference").join("sql.md"), "# sql\n").expect("write sql");
 
+        assert!(!docs_cache_has_required_files(
+            &root,
+            &[WorkflowArg::Evaluate]
+        ));
+        fs::create_dir_all(root.join("reference/sql")).expect("create sql dir");
+        for page in ["query-structure.md", "best-practices.md"] {
+            let path = root.join("reference/sql").join(page);
+            fs::write(&path, "# SQL\n").expect("write reference page");
+            if page == "query-structure.md" {
+                assert!(!docs_cache_has_required_files(
+                    &root,
+                    &[WorkflowArg::Evaluate]
+                ));
+            }
+        }
         assert!(docs_cache_has_required_files(
             &root,
             &[WorkflowArg::Evaluate]
         ));
+        fs::remove_file(root.join("reference/sql/query-structure.md"))
+            .expect("remove reference page");
+        assert!(!docs_cache_has_required_files(
+            &root,
+            &[WorkflowArg::Evaluate]
+        ));
+        fs::remove_dir_all(root).expect("remove cache");
     }
 }

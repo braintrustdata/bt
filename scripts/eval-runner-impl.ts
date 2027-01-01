@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -109,7 +110,11 @@ type EvalRequest = {
   parameters?: Record<string, unknown>;
   parent?: unknown;
   experiment_name?: string;
+  metadata?: Record<string, unknown>;
+  tags?: string[];
+  repo_info?: Record<string, unknown>;
   project_id?: string;
+  trial_count?: number | null;
   data:
     | { data: unknown[] }
     | { project_name: string; dataset_name: string; _internal_btql?: unknown }
@@ -129,6 +134,7 @@ type RunnerConfig = {
   sampleSeed: number | null;
   devMode: "list" | "eval" | null;
   devRequestJson: string | null;
+  devRequestFile: string | null;
   params: Record<string, unknown> | null;
   matrix: MatrixAxis[] | null;
 };
@@ -430,6 +436,7 @@ function readRunnerConfig(): RunnerConfig {
     sampleSeed: parseIntegerEnv("BT_EVAL_SAMPLE_SEED"),
     devMode: parseDevMode(process.env.BT_EVAL_DEV_MODE),
     devRequestJson: process.env.BT_EVAL_DEV_REQUEST_JSON ?? null,
+    devRequestFile: process.env.BT_EVAL_DEV_REQUEST_FILE ?? null,
     params: parseParamsJson(process.env.BT_EVAL_PARAMS_JSON),
     matrix: parseMatrixJson(process.env.BT_EVAL_MATRIX_JSON),
   };
@@ -2023,7 +2030,10 @@ function sendEvalError(sse: SseWriter | null, err: unknown, status?: number) {
 async function runRequestedEval(config: RunnerConfig, runner: EvalRunner) {
   let request: EvalRequest;
   try {
-    request = parseEvalRequest(config.devRequestJson);
+    const json = config.devRequestFile
+      ? await readFile(config.devRequestFile, "utf8")
+      : config.devRequestJson;
+    request = parseEvalRequest(json);
   } catch (err) {
     sendEvalError(runner.sse, err, 400);
     return;
@@ -2069,6 +2079,10 @@ async function runRequestedEval(config: RunnerConfig, runner: EvalRunner) {
         ? { experimentName: request.experiment_name }
         : {}),
       ...(request.project_id ? { projectId: request.project_id } : {}),
+      ...(request.metadata != null ? { metadata: request.metadata } : {}),
+      ...(request.tags != null ? { tags: request.tags } : {}),
+      ...(request.repo_info != null ? { repoInfo: request.repo_info } : {}),
+      ...(request.trial_count ? { trialCount: request.trial_count } : {}),
       ...(state !== undefined && state !== null ? { state } : {}),
     };
 

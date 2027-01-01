@@ -251,7 +251,7 @@ pub async fn insert_functions(
 ) -> Result<InsertFunctionsResult> {
     let body = insert_functions_body(functions);
     let response = client
-        .insert_functions(&braintrust_sdk_rust::api::backend::resource_definition(
+        .insert_function_definitions(&braintrust_sdk_rust::api::backend::resource_definition(
             &body,
         )?)
         .await?;

@@ -29,7 +29,7 @@ runs:
       env:
         NODE_VERSION: ${{ inputs.node-version }}
 
-    - uses: jdx/mise-action@7e36c90d9ab29c415a2384db3006f3ec8a8cc654 # v4.2.4
+    - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
       with:
         install_args: ${{ inputs.mise-tools }}
         cache_key: "{{default}}-node{{env.MISE_NODE_VERSION}}"

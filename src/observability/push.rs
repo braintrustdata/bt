@@ -1462,16 +1462,10 @@ mod tests {
         .run();
         let handle = server.handle();
         tokio::spawn(server);
-        let login = braintrust_sdk_rust::LoginState::new();
-        login.set(
-            "test-key".to_string(),
-            "test-org-id".to_string(),
-            "test-org".to_string(),
-            api_url.clone(),
-            "https://example.invalid".to_string(),
-        );
         let client = ApiClient::new(&crate::auth::LoginContext {
-            login,
+            api_key: "test-key".to_string(),
+            org_id: "test-org-id".to_string(),
+            org_name: "test-org".to_string(),
             api_url,
             app_url: "https://example.invalid".to_string(),
             profile: None,

@@ -101,6 +101,20 @@ test("released trace view supports async updates, targets, selection, and legacy
     p.props().trace.update({ target: { spanId: "missing" }, tags: [] }),
     /not found/,
   );
+  assert.deepEqual(p.props().viewer, {
+    id: "preview-viewer",
+    name: "Preview user",
+  });
+  assert.deepEqual(
+    await p.props().review({
+      target: "root",
+      metadata: { rating: "bad" },
+      scores: { quality: 0 },
+    }),
+    { transactionId: null },
+  );
+  assert.equal(p.props().trace.spans.root.data.metadata.rating, "bad");
+  assert.equal(p.props().trace.spans.root.data.scores.quality, 0);
   assert.equal(p.requests.length, 1, "editing must not write to the server");
   await p.props().trace.fetchSpanFields("root", ["input", "metadata"]);
   assert.deepEqual(p.requests[1], {
@@ -128,13 +142,16 @@ test("released dataset view updates fields locally and preserves untouched data"
     }),
     { transactionId: null },
   );
-  const { update, ...data } = p.props();
+  await p.props().review({ metadata: { rating: "bad" }, expected: "fixed" });
+  const { update, review, viewer, ...data } = p.props();
   assert.equal(typeof update, "function");
+  assert.equal(typeof review, "function");
+  assert.deepEqual(viewer, { id: "preview-viewer", name: "Preview user" });
   assert.deepEqual(data, {
     id: "test-row",
     input: { message: "after" },
-    expected: null,
-    metadata: { preserved: true, reviewed: true },
+    expected: "fixed",
+    metadata: { preserved: true, reviewed: true, rating: "bad" },
     tags: [],
   });
   assert.equal(p.requests.length, 1, "editing must not write to the server");
